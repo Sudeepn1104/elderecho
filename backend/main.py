@@ -39,7 +39,7 @@ TWILIO_FROM_NUMBER = os.getenv("TWILIO_FROM_NUMBER", "")
 REAL_PHONE_CALLS   = os.getenv("REAL_PHONE_CALLS", "false").lower() == "true"
 USE_TWILIO         = REAL_PHONE_CALLS and bool(TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN and TWILIO_FROM_NUMBER)
 
-DEVICE_SECRET    = os.getenv("DEVICE_SECRET", "")
+DEVICE_KEY       = os.getenv("DEVICE_KEY", os.getenv("DEVICE_SECRET", ""))  # DEVICE_SECRET is a deprecated alias
 LOGIN_REQUIRED   = os.getenv("LOGIN_REQUIRED", "true").lower() == "true"
 FAMILY_EMAIL     = os.getenv("FAMILY_EMAIL",    "family@example.com")
 FAMILY_PASSWORD  = os.getenv("FAMILY_PASSWORD", "elderecho123")
@@ -1564,19 +1564,52 @@ async def incident_simulate_fall():
     return {"ok": True}
 
 
+def _device_auth(request: Request):
+    """Check X-Device-Key header against DEVICE_KEY. Raises HTTPException on failure."""
+    if not DEVICE_KEY:
+        raise HTTPException(503, "DEVICE_KEY not configured — set it in .env to enable device triggers")
+    key = request.headers.get("X-Device-Key", "")
+    if not hmac.compare_digest(key, DEVICE_KEY):
+        raise HTTPException(403, "Invalid device key")
+
+
+@app.post("/api/device/event")
+async def device_event(request: Request):
+    """Main pendant / IoT trigger endpoint.
+
+    POST with header ``X-Device-Key: <DEVICE_KEY>`` and body ``{"type": "fall"|"sos"|"ok"}``.
+
+    - fall → escalate 'Fall detected'  (source='pendant')
+    - sos  → escalate 'SOS triggered'  (source='sos')
+    - ok   → heartbeat / elder is fine; returns ok=True immediately
+    """
+    _device_auth(request)
+    body    = await request.json()
+    ev_type = str(body.get("type", "")).strip().lower()
+
+    if ev_type == "ok":
+        return {"ok": True, "type": "ok"}
+
+    if ev_type not in ("fall", "sos"):
+        raise HTTPException(400, f"Unknown event type '{ev_type}'. Expected: fall, sos, ok")
+
+    if not HEYKOALA_API_KEY or not PUBLIC_BASE_URL:
+        raise HTTPException(500, "HEYKOALA_API_KEY or PUBLIC_BASE_URL not configured")
+    if _incident_running:
+        raise HTTPException(409, "Incident already in progress")
+
+    if ev_type == "fall":
+        asyncio.create_task(_escalate("Fall detected", "pendant"))
+        return {"ok": True, "type": "fall", "source": "pendant"}
+    else:  # sos
+        asyncio.create_task(_escalate("SOS triggered", "sos"))
+        return {"ok": True, "type": "sos", "source": "sos"}
+
+
 @app.post("/api/device/fall")
 async def device_fall(request: Request):
-    """Physical pendant / IoT device trigger.
-
-    Requires the ``X-Device-Secret`` request header to match the ``DEVICE_SECRET``
-    env var.  Triggers a 'pendant' escalation (distinct from the demo 'fall' source
-    so the timeline labels read 'Fall detected (pendant)' instead of '(demo trigger)').
-    """
-    if not DEVICE_SECRET:
-        raise HTTPException(503, "DEVICE_SECRET not configured — set it in .env to enable device triggers")
-    secret = request.headers.get("X-Device-Secret", "")
-    if not hmac.compare_digest(secret, DEVICE_SECRET):
-        raise HTTPException(403, "Invalid device secret")
+    """Backward-compatible alias for POST /api/device/event with type=fall."""
+    _device_auth(request)
     if not HEYKOALA_API_KEY or not PUBLIC_BASE_URL:
         raise HTTPException(500, "HEYKOALA_API_KEY or PUBLIC_BASE_URL not configured")
     if _incident_running:
