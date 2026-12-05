@@ -5,182 +5,189 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ElderEcho</title>
   <script src="https://unpkg.com/livekit-client@2.5.5/dist/livekit-client.umd.min.js"></script>
+  <script src="api.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-
+    :root {
+      --bg: #fdf6ee; --card: #fff; --ink: #3b2f20; --muted: #7a6555;
+      --brand: #c0570c; --brand-dark: #a04508;
+      --ok: #1e8e4e; --ok-dark: #17713e; --alert: #c62828;
+    }
+    html, body { height: 100%; }
     body {
-      min-height: 100vh;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      background: #fdf6ee;
-      font-family: 'Segoe UI', system-ui, sans-serif;
-      color: #3b2f20;
+      min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      background: var(--bg); font-family: 'Segoe UI', 'Noto Sans Kannada', system-ui, sans-serif; color: var(--ink);
+      padding: 16px;
     }
-
     .card {
-      background: #fff;
-      border-radius: 20px;
-      box-shadow: 0 4px 24px rgba(0,0,0,0.10);
-      padding: 48px 40px 40px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 28px;
-      width: min(360px, 90vw);
+      background: var(--card); border-radius: 24px; box-shadow: 0 4px 24px rgba(0,0,0,.10);
+      padding: 36px 28px; width: min(440px, 100%); display: flex; flex-direction: column; align-items: center; gap: 22px;
     }
+    .title { font-size: 2rem; font-weight: 700; color: var(--brand); }
+    .greet { font-size: 1.35rem; text-align: center; line-height: 1.5; }
+    .greet small { display: block; font-size: .95rem; color: var(--muted); }
 
-    .title {
-      font-size: 2rem;
-      font-weight: 700;
-      letter-spacing: -0.5px;
-      color: #c0570c;
+    .big {
+      width: 100%; border: none; border-radius: 20px; cursor: pointer; color: #fff;
+      font-size: 1.6rem; font-weight: 700; padding: 30px 16px; line-height: 1.25;
+      transition: transform .1s, background .15s;
     }
-
-    .subtitle {
-      font-size: 0.95rem;
-      color: #7a6555;
-      text-align: center;
-      line-height: 1.5;
-    }
-
-    #call-btn {
-      width: 100%;
-      padding: 18px;
-      font-size: 1.25rem;
-      font-weight: 600;
-      background: #c0570c;
-      color: #fff;
-      border: none;
-      border-radius: 14px;
-      cursor: pointer;
-      transition: background 0.15s, transform 0.1s;
-    }
-    #call-btn:hover:not(:disabled) { background: #a04508; }
-    #call-btn:active:not(:disabled) { transform: scale(0.97); }
-    #call-btn:disabled { background: #d4a07a; cursor: not-allowed; }
-
+    .big small { display: block; font-size: 1rem; font-weight: 500; opacity: .9; }
+    .big:active { transform: scale(.97); }
+    .big:disabled { opacity: .55; cursor: not-allowed; }
+    #talk-btn { background: var(--brand); }
+    #talk-btn:hover:not(:disabled) { background: var(--brand-dark); }
+    #ok-btn { background: var(--ok); }
+    #ok-btn:hover:not(:disabled) { background: var(--ok-dark); }
     #end-btn {
-      width: 100%;
-      padding: 14px;
-      font-size: 1rem;
-      font-weight: 600;
-      background: transparent;
-      color: #c0570c;
-      border: 2px solid #c0570c;
-      border-radius: 14px;
-      cursor: pointer;
-      transition: background 0.15s;
-      display: none;
+      display: none; width: 100%; padding: 18px; font-size: 1.2rem; font-weight: 600; border-radius: 16px;
+      background: transparent; color: var(--alert); border: 3px solid var(--alert); cursor: pointer;
     }
-    #end-btn:hover { background: #fde8d8; }
 
-    #status {
-      font-size: 0.9rem;
-      text-align: center;
-      min-height: 1.4em;
-      color: #7a6555;
-    }
-    #status.error { color: #c0392b; }
-    #status.connected { color: #27ae60; font-weight: 600; }
+    #status { font-size: 1.05rem; text-align: center; min-height: 1.5em; color: var(--muted); }
+    #status.error { color: var(--alert); }
+    #status.live { color: var(--ok); font-weight: 600; }
 
-    .dot-anim::after {
-      content: '';
-      animation: dots 1.2s steps(3, end) infinite;
+    /* Speaking indicator while in a call */
+    .wave { display: none; gap: 6px; height: 36px; align-items: center; }
+    .wave.on { display: flex; }
+    .wave span { width: 7px; background: var(--brand); border-radius: 4px; animation: w 1s ease-in-out infinite; }
+    .wave span:nth-child(2) { animation-delay: .15s } .wave span:nth-child(3) { animation-delay: .3s }
+    .wave span:nth-child(4) { animation-delay: .45s } .wave span:nth-child(5) { animation-delay: .6s }
+    @keyframes w { 0%,100% { height: 8px } 50% { height: 34px } }
+
+    /* Emergency question overlay */
+    #ask {
+      display: none; position: fixed; inset: 0; background: var(--alert); color: #fff; z-index: 10;
+      flex-direction: column; align-items: center; justify-content: center; gap: 28px; padding: 24px; text-align: center;
     }
-    @keyframes dots {
-      0%   { content: ''; }
-      33%  { content: '.'; }
-      66%  { content: '..'; }
-      100% { content: '...'; }
+    #ask.on { display: flex; }
+    #ask .q { font-size: clamp(1.8rem, 7vw, 3rem); font-weight: 700; line-height: 1.3; max-width: 700px; }
+    #ask .big { background: #fff; color: var(--ok); max-width: 440px; font-size: 2rem; padding: 36px 16px; }
+    #ask .note { font-size: 1rem; opacity: .9; }
+
+    /* First-tap splash (browsers block audio until the page is tapped once) */
+    #splash {
+      position: fixed; inset: 0; background: var(--bg); z-index: 20; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 20px; padding: 24px; text-align: center; cursor: pointer;
     }
+    #splash.off { display: none; }
+    #splash .big { max-width: 440px; background: var(--brand); }
   </style>
 </head>
 <body>
+  <div id="splash" onclick="unlock()">
+    <div class="title">ElderEcho</div>
+    <button class="big">ಪ್ರಾರಂಭಿಸಿ<small>Tap to start</small></button>
+  </div>
+
   <div class="card">
     <div class="title">ElderEcho</div>
-    <div class="subtitle">ಅಮ್ಮನೊಂದಿಗೆ ಮಾತನಾಡಿ<br><small>Talk with Amma</small></div>
+    <div class="greet">ನಮಸ್ಕಾರ ಅಮ್ಮಾ 🙏<small>Hello Amma</small></div>
 
-    <button id="call-btn" onclick="startCall()">📞 Start</button>
-    <button id="end-btn" onclick="endCall()">End Call</button>
-
+    <button id="talk-btn" class="big" onclick="talk()">📞 ಮಾತನಾಡಿ<small>Talk</small></button>
+    <button id="ok-btn" class="big" onclick="imOkay()">✅ ನಾನು ಚೆನ್ನಾಗಿದ್ದೀನಿ<small>I'm okay</small></button>
+    <div class="wave" id="wave"><span></span><span></span><span></span><span></span><span></span></div>
+    <button id="end-btn" onclick="endCall()">ಕರೆ ಮುಗಿಸಿ · End call</button>
     <div id="status"></div>
   </div>
 
+  <div id="ask">
+    <div class="q" id="ask-q">ಅಮ್ಮಾ, ನೀವು ಚೆನ್ನಾಗಿದ್ದೀರಾ?<br>Amma, are you okay?</div>
+    <button class="big" onclick="imOkay()">✅ ಹೌದು, ಚೆನ್ನಾಗಿದ್ದೀನಿ<small>Yes, I'm okay</small></button>
+    <div class="note">ElderEcho is calling your family if you don't answer.</div>
+  </div>
+
   <script>
-    const { Room, RoomEvent, Track } = LivekitClient;
+    const { api, joinVoice, leaveVoice, inVoice } = EE;
+    const POLL_MS = 2000;
+    const handled = new Set();   // call_ids already joined, so a poll never re-joins the same call
+    let unlocked = false;
+    let status = 'ok';
 
-    let room = null;
+    const $ = (id) => document.getElementById(id);
+    function setStatus(msg, cls) { $('status').textContent = msg; $('status').className = cls || ''; }
 
-    function setStatus(msg, cls) {
-      const el = document.getElementById('status');
-      el.textContent = msg;
-      el.className = cls || '';
+    function setInCall(on) {
+      $('talk-btn').disabled = on;
+      $('end-btn').style.display = on ? 'block' : 'none';
+      $('wave').classList.toggle('on', on);
     }
 
-    async function startCall() {
-      const callBtn = document.getElementById('call-btn');
-      const endBtn = document.getElementById('end-btn');
+    function unlock() {
+      unlocked = true;
+      $('splash').classList.add('off');
+      // Prime audio playback so the auto-joined call can be heard.
+      try { new (window.AudioContext || window.webkitAudioContext)().resume(); } catch {}
+    }
 
-      callBtn.disabled = true;
+    async function connect(token, livekit_url, label) {
       setStatus('Connecting…');
+      await joinVoice(token, livekit_url, () => { setInCall(false); setStatus('Call ended.'); });
+      setInCall(true);
+      setStatus(label || 'ElderEcho is talking with you', 'live');
+    }
 
+    async function talk() {
+      $('talk-btn').disabled = true;
       try {
-        const res = await fetch('/api/call/start', { method: 'POST' });
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.detail || `HTTP ${res.status}`);
-        }
-        const { token, livekit_url } = await res.json();
-
-        if (!livekit_url) throw new Error('LIVEKIT_URL not configured on server');
-
-        room = new Room({
-          adaptiveStream: true,
-          dynacast: true,
-        });
-
-        room.on(RoomEvent.TrackSubscribed, (track) => {
-          if (track.kind === Track.Kind.Audio) {
-            const el = track.attach();
-            el.autoplay = true;
-            document.body.appendChild(el);
-          }
-        });
-
-        room.on(RoomEvent.TrackUnsubscribed, (track) => {
-          track.detach().forEach(el => el.remove());
-        });
-
-        room.on(RoomEvent.Disconnected, () => {
-          setStatus('Call ended.');
-          callBtn.disabled = false;
-          endBtn.style.display = 'none';
-        });
-
-        await room.connect(livekit_url, token);
-        await room.localParticipant.setMicrophoneEnabled(true);
-
-        setStatus('Connected — talking with Amma', 'connected');
-        endBtn.style.display = 'block';
-
+        const { token, livekit_url } = await api('/api/call/start', { method: 'POST' });
+        await connect(token, livekit_url);
       } catch (e) {
         setStatus('Error: ' + e.message, 'error');
-        callBtn.disabled = false;
-        if (room) { room.disconnect(); room = null; }
+        setInCall(false);
       }
     }
 
     async function endCall() {
-      if (room) {
-        await room.disconnect();
-        room = null;
-      }
-      document.getElementById('end-btn').style.display = 'none';
-      document.getElementById('call-btn').disabled = false;
+      await leaveVoice();
+      setInCall(false);
       setStatus('Call ended.');
     }
+
+    async function imOkay() {
+      $('ask').classList.remove('on');
+      try {
+        await api('/api/parent/ok', { method: 'POST' });
+        setStatus('ಧನ್ಯವಾದ ಅಮ್ಮಾ · Thank you, Amma', 'live');
+      } catch (e) {
+        setStatus('Error: ' + e.message, 'error');
+      }
+    }
+
+    async function onIncomingCall(c) {
+      if (handled.has(c.call_id)) return;
+      handled.add(c.call_id);
+
+      if (c.reason === 'emergency') {
+        if (c.say) $('ask-q').innerHTML = c.say.replace(/\? /, '?<br>');
+        $('ask').classList.add('on');
+      }
+      if (c.token && c.livekit_url) {
+        try {
+          await connect(c.token, c.livekit_url, c.reason === 'emergency' ? 'ElderEcho is checking on you' : 'Daily check-in');
+        } catch (e) { setStatus('Error: ' + e.message, 'error'); }
+      } else if (c.say && c.reason !== 'emergency') {
+        // Mock mode (no voice): show what ElderEcho would say.
+        setStatus('🔊 ' + c.say, 'live');
+      }
+    }
+
+    async function poll() {
+      try {
+        const r = await api('/api/poll/parent');
+        if (r.status) {
+          if (status === 'emergency' && r.status !== 'emergency') $('ask').classList.remove('on');
+          status = r.status;
+        }
+        if (r.action === 'join_call') await onIncomingCall(r);
+      } catch (e) {
+        if (!inVoice()) setStatus('Waiting for server…', 'error');
+      } finally {
+        setTimeout(poll, POLL_MS);
+      }
+    }
+    poll();
   </script>
 </body>
 </html>

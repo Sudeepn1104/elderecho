@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ElderEcho Dashboard</title>
+  <script src="api.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #f6f2ec; --card: #fff; --ink: #2a2118; --muted: #7a6d60; --line: #ece4da;
+      --brand: #c0570c; --ok: #1e8e4e; --ok-bg: #e6f5ec; --alert: #c62828; --alert-bg: #fdecea;
+      --amber: #b45309; --amber-bg: #fef3c7; --blue: #1d4ed8;
+    }
+    body { background: var(--bg); color: var(--ink); font-family: 'Segoe UI', system-ui, sans-serif; font-size: 16px; }
+    .page { max-width: 1280px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .logo { font-size: 1.5rem; font-weight: 700; color: var(--brand); }
+    .logo small { font-size: .9rem; color: var(--muted); font-weight: 500; margin-left: 8px; }
+    .live { font-size: .85rem; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+    .live i { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); display: inline-block; }
+    .live.down i { background: var(--alert); }
+
+    .controls { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    .controls button {
+      padding: 14px 10px; border-radius: 12px; border: 2px solid var(--line); background: var(--card); color: var(--ink);
+      font-size: 1rem; font-weight: 600; cursor: pointer; transition: transform .1s, border-color .15s;
+    }
+    .controls button:hover { border-color: var(--brand); }
+    .controls button:active { transform: scale(.97); }
+    .controls button:disabled { opacity: .5; cursor: not-allowed; }
+    .controls .fall { background: var(--alert); border-color: var(--alert); color: #fff; }
+    .controls .fall:hover { border-color: #8e1c1c; }
+
+    /* Status card */
+    .status {
+      border-radius: 20px; padding: 24px 28px; display: grid; grid-template-columns: auto 1fr auto; gap: 20px; align-items: center;
+      background: var(--ok-bg); border: 3px solid var(--ok); transition: background .3s, border-color .3s;
+    }
+    .status .icon { font-size: 3.2rem; line-height: 1; }
+    .status h1 { font-size: clamp(1.6rem, 4vw, 2.6rem); color: var(--ok); line-height: 1.1; }
+    .status p { color: var(--muted); margin-top: 6px; font-size: 1.05rem; }
+    .status .timer { text-align: right; }
+    .status .timer b { display: block; font-size: clamp(2rem, 5vw, 3.2rem); font-variant-numeric: tabular-nums; color: var(--alert); }
+    .status .timer span { font-size: .85rem; color: var(--muted); }
+    .status.emergency { background: var(--alert-bg); border-color: var(--alert); animation: flash 1.4s ease-in-out infinite; }
+    .status.emergency h1 { color: var(--alert); }
+    @keyframes flash { 50% { box-shadow: 0 0 0 8px rgba(198,40,40,.18); } }
+
+    /* Escalation ladder */
+    .ladder { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+    .stepbox { background: var(--card); border: 2px solid var(--line); border-radius: 14px; padding: 12px; text-align: center; position: relative; }
+    .stepbox .n { font-size: 1.6rem; }
+    .stepbox .t { font-weight: 600; font-size: .95rem; margin-top: 4px; }
+    .stepbox .s { font-size: .78rem; color: var(--muted); }
+    .stepbox.done { border-color: var(--ok); background: var(--ok-bg); }
+    .stepbox.active { border-color: var(--alert); background: var(--alert-bg); animation: flash 1.4s ease-in-out infinite; }
+    .tag { display: inline-block; background: var(--amber-bg); color: var(--amber); font-size: .7rem; font-weight: 700; padding: 2px 6px; border-radius: 4px; letter-spacing: .4px; }
+
+    .grid { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; }
+    .card { background: var(--card); border-radius: 18px; padding: 18px 20px; box-shadow: 0 2px 10px rgba(0,0,0,.05); }
+    .card h2 { font-size: 1.05rem; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); margin-bottom: 12px; }
+    .col { display: flex; flex-direction: column; gap: 16px; }
+
+    .timeline { list-style: none; max-height: 420px; overflow: auto; }
+    .timeline li { display: grid; grid-template-columns: 92px 1fr; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 1rem; }
+    .timeline li:last-child { border: none; }
+    .timeline time { color: var(--muted); font-variant-numeric: tabular-nums; font-size: .9rem; padding-top: 2px; }
+    .timeline li.new { animation: newrow 1.2s ease-out; }
+    @keyframes newrow { from { background: #fff4d6; } to { background: transparent; } }
+    .empty { color: var(--muted); font-style: italic; }
+    .timeline li.empty, .meds li.empty { display: block; }
+
+    .summary { font-size: 1.05rem; line-height: 1.55; }
+
+    .meds { list-style: none; }
+    .meds li { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); gap: 10px; }
+    .meds li:last-child { border: none; }
+    .meds .time { color: var(--muted); font-size: .9rem; margin-right: 8px; font-variant-numeric: tabular-nums; }
+    .pill { font-size: .8rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; text-transform: uppercase; letter-spacing: .4px; }
+    .pill.taken { background: var(--ok-bg); color: var(--ok); }
+    .pill.missed { background: var(--alert-bg); color: var(--alert); }
+    .pill.pending { background: #eef2ff; color: var(--blue); }
+
+    /* Daily summary modal */
+    .modal { position: fixed; inset: 0; background: rgba(20,16,12,.55); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+    .modal.on { display: flex; }
+    .modal .box { background: var(--card); border-radius: 20px; padding: 28px; max-width: 640px; width: 100%; }
+    .modal h3 { font-size: 1.4rem; margin-bottom: 12px; color: var(--brand); }
+    .modal p { font-size: 1.15rem; line-height: 1.6; white-space: pre-wrap; }
+    .modal button { margin-top: 20px; padding: 12px 20px; border-radius: 10px; border: none; background: var(--brand); color: #fff; font-weight: 600; font-size: 1rem; cursor: pointer; }
+
+    #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: #2a2118; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: .95rem; opacity: 0; transition: opacity .2s; pointer-events: none; }
+    #toast.on { opacity: 1; }
+
+    @media (max-width: 860px) {
+      .grid { grid-template-columns: 1fr; }
+      .controls { grid-template-columns: 1fr 1fr; }
+      .ladder { grid-template-columns: 1fr; }
+      .stepbox { display: grid; grid-template-columns: 40px 1fr; text-align: left; align-items: center; column-gap: 8px; }
+      .stepbox .n { grid-row: span 2; font-size: 1.4rem; }
+      .stepbox .t { margin: 0; }
+      .status { grid-template-columns: auto 1fr; padding: 18px; }
+      .status .timer { grid-column: 1 / -1; text-align: left; }
+      .timeline li { grid-template-columns: 78px 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header>
+      <div class="logo">ElderEcho<small>Family dashboard · Amma</small></div>
+      <div class="live" id="live"><i></i><span>Live</span></div>
+    </header>
+
+    <div class="controls">
+      <button onclick="act('/api/checkin/start', 'Check-in call started')">📞 Start check-in</button>
+      <button class="fall" onclick="act('/api/simulate/fall', 'Fall simulated')">⚠️ Simulate fall</button>
+      <button id="close-btn" onclick="act('/api/incident/close', 'Incident closed')">✅ Close incident</button>
+      <button onclick="dailySummary()">📋 Show daily summary</button>
+    </div>
+
+    <section class="status" id="status">
+      <div class="icon" id="st-icon">💚</div>
+      <div>
+        <h1 id="st-title">Amma is OK</h1>
+        <p id="st-sub">Last check-in: –</p>
+      </div>
+      <div class="timer" id="st-timer" hidden><b id="st-clock">0:00</b><span>since alert · target under 3:00</span></div>
+    </section>
+
+    <section class="ladder" id="ladder"></section>
+
+    <div class="grid">
+      <section class="card">
+        <h2>Live incident timeline</h2>
+        <ul class="timeline" id="timeline"><li class="empty">No incident. Everything is calm.</li></ul>
+      </section>
+      <div class="col">
+        <section class="card">
+          <h2>Event summary</h2>
+          <div class="summary" id="summary"><span class="empty">A summary appears here after every alert.</span></div>
+        </section>
+        <section class="card">
+          <h2>Medicines today</h2>
+          <ul class="meds" id="meds"><li class="empty">–</li></ul>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="modal" onclick="if (event.target === this) this.classList.remove('on')">
+    <div class="box">
+      <h3>📋 Today's summary</h3>
+      <p id="modal-text">Loading…</p>
+      <button onclick="document.getElementById('modal').classList.remove('on')">Close</button>
+    </div>
+  </div>
+  <div id="toast"></div>
+
+  <script>
+    const { api, fmtTime } = EE;
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+
+    // Escalation ladder: fixed rules, mirrors backend steps.
+    const STEPS = [
+      { key: 'detected',          n: '⚠️', t: 'Fall detected',  s: 'Pendant / sensor' },
+      { key: 'asking_parent',     n: '🗣️', t: 'Ask Amma',        s: '"Amma, are you okay?" ×2' },
+      { key: 'calling_son',       n: '👨', t: 'Call Ravi',       s: 'Son' },
+      { key: 'calling_neighbour', n: '🏠', t: 'Call Meena',      s: 'Neighbour' },
+      { key: 'ambulance',         n: '🚑', t: 'Ambulance',       s: '<span class="tag">SIMULATED</span>' },
+    ];
+    const ORDER = STEPS.map((s) => s.key);
+    const STEP_TEXT = {
+      asking_parent: 'Asking Amma if she is okay',
+      calling_son: 'Calling Ravi (son)',
+      calling_neighbour: 'Calling Meena (neighbour)',
+      help_on_way: 'Help is on the way',
+      ambulance: 'Ambulance called (simulated)',
+    };
+
+    let incident = null;
+    let seenRows = 0;
+    let lastIncidentId = null;
+
+    function toast(msg) {
+      const t = $('toast'); t.textContent = msg; t.classList.add('on');
+      clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('on'), 2200);
+    }
+
+    async function act(path, msg) {
+      try { await api(path, { method: 'POST' }); toast(msg); refresh(); }
+      catch (e) { toast('Error: ' + e.message); }
+    }
+
+    async function dailySummary() {
+      $('modal-text').textContent = 'Loading…';
+      $('modal').classList.add('on');
+      try { const r = await api('/api/summary/daily'); $('modal-text').textContent = r.summary || 'No summary yet.'; }
+      catch (e) { $('modal-text').textContent = 'Error: ' + e.message; }
+    }
+
+    function renderStatus(s) {
+      const inc = s.incident;
+      const active = inc && inc.step !== 'resolved';
+      const emergency = s.status === 'emergency' || active;
+      $('status').classList.toggle('emergency', emergency);
+      $('close-btn').disabled = !active;
+      if (emergency) {
+        $('st-icon').textContent = '🚨';
+        $('st-title').textContent = 'EMERGENCY · ' + (inc && inc.type === 'fall' ? 'Fall detected' : 'Alert');
+        $('st-sub').textContent = inc ? (STEP_TEXT[inc.step] || inc.step) : '';
+        $('st-timer').hidden = false;
+      } else {
+        $('st-icon').textContent = '💚';
+        $('st-title').textContent = 'Amma is OK';
+        const p = s.parent || {};
+        $('st-sub').textContent = p.last_checkin ? `Last check-in: ${fmtTime(p.last_checkin)}${p.last_checkin_result ? ' · ' + p.last_checkin_result : ''}` : 'Last check-in: –';
+        $('st-timer').hidden = true;
+      }
+    }
+
+    function renderLadder(inc) {
+      const active = inc && inc.step !== 'resolved';
+      let idx = -1;
+      if (active) {
+        if (inc.step === 'help_on_way') {
+          // Help came from whoever was last called: Ravi, or Meena if the ladder got that far.
+          const reachedMeena = (inc.timeline || []).some((e) => /Meena/.test(e.label));
+          idx = reachedMeena ? 4 : 3;   // steps before idx show as done, none active
+        } else {
+          idx = Math.max(1, ORDER.indexOf(inc.step));
+        }
+      }
+      $('ladder').innerHTML = STEPS.map((st, i) => {
+        let cls = '';
+        if (active && i < idx) cls = 'done';
+        if (active && i === idx && inc.step !== 'help_on_way') cls = 'active';
+        return `<div class="stepbox ${cls}"><div class="n">${st.n}</div><div class="t">${st.t}</div><div class="s">${st.s}</div></div>`;
+      }).join('');
+    }
+
+    function renderTimeline(inc) {
+      const el = $('timeline');
+      const rows = inc ? inc.timeline || [] : [];
+      if (!inc || inc.id !== lastIncidentId) { seenRows = 0; lastIncidentId = inc && inc.id; }
+      if (!rows.length) { el.innerHTML = '<li class="empty">No incident. Everything is calm.</li>'; return; }
+      el.innerHTML = rows.map((e, i) =>
+        `<li class="${i >= seenRows && seenRows ? 'new' : ''}"><time>${fmtTime(e.at)}</time><span>${esc(e.label)}${e.simulated ? ' <span class="tag">SIMULATED</span>' : ''}</span></li>`
+      ).join('');
+      if (rows.length > seenRows) el.scrollTop = el.scrollHeight;
+      seenRows = rows.length;
+    }
+
+    function renderSummary(s) {
+      const text = (s.incident && s.incident.summary) || s.last_summary;
+      $('summary').innerHTML = text ? esc(text) : '<span class="empty">A summary appears here after every alert.</span>';
+    }
+
+    function renderMeds(meds) {
+      if (!meds || !meds.length) { $('meds').innerHTML = '<li class="empty">No medicines set up.</li>'; return; }
+      $('meds').innerHTML = meds.map((m) =>
+        `<li><span><span class="time">${esc(m.time)}</span>${esc(m.name)}</span><span class="pill ${esc(m.status)}">${esc(m.status)}</span></li>`
+      ).join('');
+    }
+
+    function tickClock() {
+      if (incident && incident.step !== 'resolved' && incident.started_at) {
+        const secs = Math.max(0, Math.floor((Date.now() - Date.parse(incident.started_at)) / 1000));
+        $('st-clock').textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+        $('st-clock').style.color = secs >= 180 ? 'var(--alert)' : 'var(--ink)';
+      }
+    }
+    setInterval(tickClock, 500);
+
+    async function refresh() {
+      try {
+        const s = await api('/api/state');
+        incident = s.incident || null;
+        renderStatus(s); renderLadder(incident); renderTimeline(incident); renderSummary(s); renderMeds(s.medicines);
+        tickClock();
+        $('live').classList.remove('down'); $('live').lastElementChild.textContent = 'Live';
+      } catch (e) {
+        $('live').classList.add('down'); $('live').lastElementChild.textContent = 'Server unreachable';
+      }
+    }
+
+    (function loop() { refresh().finally(() => setTimeout(loop, 1500)); })();
+  </script>
+</body>
+</html>
