@@ -4,6 +4,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
 import uuid
@@ -61,14 +62,33 @@ else:
     logger.warning("Dashboard login DISABLED (LOGIN_REQUIRED=false) — set LOGIN_REQUIRED=true in production")
 
 # ── profile ───────────────────────────────────────────────────────────────────
-with open(Path(__file__).parent / "profile.json", encoding="utf-8") as _f:
-    PROFILE = json.load(_f)
-
 _PROFILE_PATH = Path(__file__).parent / "profile.json"
 
-def _save_profile():
-    with open(_PROFILE_PATH, "w", encoding="utf-8") as _f:
-        json.dump(PROFILE, _f, indent=2, ensure_ascii=False)
+def _load_profile_from_file() -> dict:
+    try:
+        with open(_PROFILE_PATH, encoding="utf-8") as _f:
+            return json.load(_f)
+    except Exception:
+        return {}
+
+PROFILE: dict = _load_profile_from_file()
+
+def _save_profile() -> None:
+    # Write to SQLite (authoritative store)
+    try:
+        _db.execute(
+            "INSERT OR REPLACE INTO profile (id, data) VALUES (1, ?)",
+            (json.dumps(PROFILE, ensure_ascii=False),)
+        )
+        _db.commit()
+    except Exception as exc:
+        logger.warning("profile SQLite write failed: %s", exc)
+    # Always mirror to file for readability + disaster recovery
+    try:
+        with open(_PROFILE_PATH, "w", encoding="utf-8") as _f:
+            json.dump(PROFILE, _f, indent=2, ensure_ascii=False)
+    except Exception as exc:
+        logger.warning("profile file write failed: %s", exc)
 
 def _now():
     return datetime.now(timezone.utc).isoformat()
@@ -99,6 +119,10 @@ def _db_init() -> sqlite3.Connection:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS calls "
         "(call_id TEXT PRIMARY KEY, data TEXT NOT NULL)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS profile "
+        "(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
     )
     conn.commit()
     return conn
@@ -161,6 +185,70 @@ def _load_from_db() -> None:
 
 _load_from_db()
 
+# Override profile from SQLite if a saved version exists (more reliable than file on restart)
+def _db_load_profile():
+    try:
+        row = _db.execute("SELECT data FROM profile WHERE id=1").fetchone()
+        if row:
+            return json.loads(row[0])
+    except Exception:
+        pass
+    return None
+
+_p = _db_load_profile()
+if _p is not None:
+    PROFILE = _p
+
+# ── profile helpers ───────────────────────────────────────────────────────────
+
+def _medicines_str(p: dict) -> str:
+    """Human-readable medicine list from profile; handles both old string and new list format."""
+    meds = p.get("medicines", [])
+    if meds and isinstance(meds, list):
+        parts = []
+        for m in meds:
+            if isinstance(m, dict):
+                line = " ".join(filter(None, [m.get("name"), m.get("dose"), m.get("time") and f"at {m['time']}"])).strip()
+                if line:
+                    parts.append(line)
+        return ", ".join(parts) if parts else "None listed"
+    return p.get("medicine", "None listed")
+
+
+def _slugify(name: str) -> str:
+    """Generate a URL-safe id from a person's name."""
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "contact"
+
+
+_KANNADA_RELATION_MAP = {
+    "ಮಗ": "son", "ಮಗನು": "son",
+    "ಮಗಳು": "daughter",
+    "ನೆರೆಹೊರೆ": "neighbour", "ನೆರೆಹೊರೆಯವರು": "neighbour", "ನೆರೆಮನೆ": "neighbour",
+    "ಆಂಬ್ಯುಲೆನ್ಸ್": "ambulance", "ಅಂಬ್ಯುಲೆನ್ಸ್": "ambulance",
+}
+
+
+def _resolve_contact(who: str):
+    """Resolve a contact by id, name, relation (English or Kannada word)."""
+    if not who:
+        return None
+    who_stripped = who.strip()
+    en_relation = _KANNADA_RELATION_MAP.get(who_stripped)
+    search = (en_relation or who_stripped).lower()
+    # 1. exact id
+    for c in PROFILE["contacts"]:
+        if c["id"].lower() == search or c["id"] == who_stripped:
+            return c
+    # 2. name
+    for c in PROFILE["contacts"]:
+        if c.get("name", "").lower() == search:
+            return c
+    # 3. relation (first match = highest priority in profile order)
+    for c in PROFILE["contacts"]:
+        if c.get("relation", "").lower() == search:
+            return c
+    return None
+
 # ── app ───────────────────────────────────────────────────────────────────────
 app = FastAPI(title="ElderEcho")
 
@@ -188,8 +276,9 @@ _PROTECTED_PREFIXES = (
     "/api/transcript",
     "/api/demo",
     "/api/debug",
+    "/api/profile",
 )
-_PROTECTED_HTML = {"/dashboard.html", "/dashboard"}
+_PROTECTED_HTML = {"/dashboard.html", "/dashboard", "/setup.html"}
 
 
 @app.middleware("http")
@@ -1175,6 +1264,84 @@ async def api_logout():
     response = JSONResponse({"ok": True})
     response.delete_cookie("ee_session")
     return response
+
+
+# ── profile API ───────────────────────────────────────────────────────────────
+
+@app.get("/api/profile")
+async def api_get_profile():
+    return PROFILE
+
+
+@app.post("/api/profile")
+async def api_save_profile(request: Request):
+    global PROFILE
+    body = await request.json()
+
+    errors = []
+    if not str(body.get("name", "")).strip():
+        errors.append("Elder full name is required")
+    if not str(body.get("call_name", "")).strip():
+        errors.append("Call name (how to address them) is required")
+    try:
+        age = int(body.get("age", 0))
+        if not (1 <= age <= 120):
+            raise ValueError
+    except (ValueError, TypeError):
+        errors.append("Age must be a number between 1 and 120")
+    if errors:
+        raise HTTPException(400, "; ".join(errors))
+
+    # Contacts: validate phones, preserve/generate ids
+    contacts = []
+    for idx, c in enumerate(body.get("contacts", [])):
+        phone = str(c.get("phone", "")).strip()
+        if phone and not re.match(r"^\+91[0-9]{10}$", phone):
+            raise HTTPException(
+                400,
+                f"Phone for '{c.get('name', 'contact')}' must be +91 followed by 10 digits"
+            )
+        cid = str(c.get("id", "")).strip() or _slugify(str(c.get("name", ""))) or f"contact-{idx+1}"
+        contacts.append({
+            "id":       cid,
+            "name":     str(c.get("name", "")).strip(),
+            "relation": str(c.get("relation", "")).strip(),
+            "phone":    phone,
+        })
+
+    # Ambulance is always the last contact
+    amb_num = str(body.get("ambulance_number", "108")).strip() or "108"
+    if re.match(r"^\d+$", amb_num):
+        amb_phone = f"+91{amb_num}" if len(amb_num) > 3 else amb_num  # 108 stays as 108
+    else:
+        amb_phone = amb_num
+    contacts.append({
+        "id":       "ambulance",
+        "name":     "Ambulance",
+        "relation": "ambulance",
+        "phone":    amb_phone,
+    })
+
+    was_first = not PROFILE.get("setup_complete", False)
+    PROFILE.update({
+        "name":             str(body["name"]).strip(),
+        "call_name":        str(body["call_name"]).strip(),
+        "gender":           body.get("gender", "female"),
+        "age":              int(body["age"]),
+        "address":          str(body.get("address", "")).strip(),
+        "language":         body.get("language") or PROFILE.get("language"),
+        "conditions":       [c.strip() for c in body.get("conditions", []) if str(c).strip()],
+        "allergies":        [a.strip() for a in body.get("allergies", []) if str(a).strip()],
+        "doctor_name":      str(body.get("doctor_name", "")).strip(),
+        "doctor_phone":     str(body.get("doctor_phone", "")).strip(),
+        "medicines":        body.get("medicines", []),
+        "checkin_times":    body.get("checkin_times", []),
+        "ambulance_number": amb_num,
+        "contacts":         contacts,
+        "setup_complete":   True,
+    })
+    _save_profile()
+    return {"ok": True, "first_setup": was_first}
 
 
 # ── language preference ────────────────────────────────────────────────────────
