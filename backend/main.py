@@ -123,15 +123,31 @@ app = FastAPI(title="ElderEcho")
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
-def _base_config():
-    """Working STT + LLM config reused for every call."""
+_LANG_RULES = (
+    "LANGUAGE RULES\n"
+    "- Reply in exactly ONE language per turn: the language of the elder's LAST message.\n"
+    "- Kannada reply → Kannada script only, no Roman letters.\n"
+    "- English reply → English only, no Kannada.\n"
+    "- Short or unclear message → keep the current language.\n"
+    "- Never read tool or profile data aloud in English during a Kannada reply."
+)
+
+
+def _elder_config(lang: str) -> dict:
+    """STT + TTS + LLM config for elder-facing calls, keyed to language."""
+    stt_lang = "kn-IN" if lang == "kn" else "en-IN"
+    tts_lang = "kn-IN" if lang == "kn" else "en-IN"
     return {
         "model_type": "standard",
         "background_sound": False,
         "thinking_sound": False,
         "stt_config": {
             "provider": "sarvam",
-            "config": {"model": "saarika:v2.5", "language": "unknown"},
+            "config": {"model": "saarika:v2.5", "language": stt_lang},
+        },
+        "tts_config": {
+            "provider": "sarvam",
+            "config": {"model": "bulbul:v3", "target_language_code": tts_lang, "speaker": "shubh"},
         },
         "llm_config": {
             "provider": "openrouter",
@@ -139,6 +155,33 @@ def _base_config():
                 "model": "anthropic/claude-haiku-5.5",
                 "api_key": OPENROUTER_API_KEY,
                 "reasoning_effort": "low",
+                "temperature": 0.2,
+            },
+        },
+    }
+
+
+def _family_config() -> dict:
+    """English-only STT + TTS + LLM config for family, neighbour, and ambulance calls."""
+    return {
+        "model_type": "standard",
+        "background_sound": False,
+        "thinking_sound": False,
+        "stt_config": {
+            "provider": "sarvam",
+            "config": {"model": "saarika:v2.5", "language": "en-IN"},
+        },
+        "tts_config": {
+            "provider": "sarvam",
+            "config": {"model": "bulbul:v3", "target_language_code": "en-IN", "speaker": "shubh"},
+        },
+        "llm_config": {
+            "provider": "openrouter",
+            "config": {
+                "model": "anthropic/claude-haiku-5.5",
+                "api_key": OPENROUTER_API_KEY,
+                "reasoning_effort": "low",
+                "temperature": 0.2,
             },
         },
     }
@@ -165,71 +208,46 @@ def _tool(name, description, call_id, path, params):
 
 
 def _config_for_call(call):
-    purpose   = call.get("purpose", "checkin")
-    call_id   = call["call_id"]
-    p         = PROFILE
-    cfg       = _base_config()
-    cn        = p.get("call_name", p["name"])           # e.g. "Amma" or "Appa"
-    gender    = p.get("gender", "female")
-    pronoun   = "her" if gender == "female" else "him"
-    they_are  = "she is" if gender == "female" else "he is"
+    purpose    = call.get("purpose", "checkin")
+    call_id    = call["call_id"]
+    p          = PROFILE
+    cn         = p.get("call_name", p["name"])
+    gender     = p.get("gender", "female")
     elder_desc = "elderly woman" if gender == "female" else "elderly man"
 
+    # ── elder calls ──────────────────────────────────────────────────────────────
     if purpose == "checkin":
-        lang = p.get("language")  # None → first time; "kn" or "en" → known preference
-        lang_desc = "Kannada" if lang == "kn" else "English" if lang == "en" else "Kannada"
-        lang_instr = (
-            f"Start in {lang_desc}. "
-            f"Always reply in the language {cn} just spoke: "
-            f"if they speak English reply in English; if they speak Kannada reply in Kannada. "
-            "Switch back naturally when they switch."
+        lang = call.get("lang") or p.get("language") or "kn"
+        cfg  = _elder_config(lang)
+        set_lang_tool = _tool(
+            "set_language",
+            "Save the elder's preferred language.",
+            call_id, "set_language",
+            [{"name": "language", "type": "string",
+              "description": "kn for Kannada, en for English",
+              "required": True, "location": "body"}],
         )
-        if lang is None:
-            set_lang_tool = _tool(
-                "set_language",
-                "Save the elder's preferred language.",
-                call_id, "set_language",
-                [{"name": "language", "type": "string",
-                  "description": "kn for Kannada, en for English",
-                  "required": True, "location": "body"}],
-            )
-            cfg.update({
-                "system_prompt": (
-                    f"You are ElderEcho, a warm companion for an {elder_desc} you call {cn}. "
-                    f"Ask {cn} whether they prefer Kannada or English. "
-                    "When they answer, call set_language with 'kn' or 'en'. "
-                    "Then continue the conversation in their chosen language. "
-                    "Short sentences, one question at a time."
-                ),
-                "first_message": f"ನಮಸ್ಕಾರ {cn}! ಕನ್ನಡದಲ್ಲಿ ಮಾತನಾಡೋಣವಾ, or shall we speak in English?",
-                "tools": [set_lang_tool],
-            })
-        else:
-            first_msg = (
-                f"ನಮಸ್ಕಾರ {cn}, ಹೇಗಿದ್ದೀರಾ?" if lang == "kn"
-                else f"Hello {cn}, how are you today?"
-            )
-            cfg.update({
-                "system_prompt": (
-                    f"You are ElderEcho, a warm companion for an {elder_desc} you call {cn}. "
-                    f"{lang_instr} "
-                    "Short sentences, one question at a time."
-                ),
-                "first_message": first_msg,
-            })
+        first_msg = (
+            f"ನಮಸ್ಕಾರ {cn}, ಹೇಗಿದ್ದೀರಾ?" if lang == "kn"
+            else f"Hello {cn}, how are you today?"
+        )
+        cfg.update({
+            "system_prompt": (
+                f"You are ElderEcho, a warm companion for an {elder_desc} you call {cn}. "
+                f"Short sentences, one question at a time.\n\n"
+                f"{_LANG_RULES}"
+            ),
+            "first_message": first_msg,
+            "tools": [set_lang_tool],
+        })
 
     elif purpose == "emergency_check":
-        attempt   = call.get("attempt", 1)
-        lang      = p.get("language") or "kn"
-        lang_desc = "Kannada" if lang == "kn" else "English"
-        lang_instr = (
-            f"Start in {lang_desc}. "
-            f"Always reply in the language {cn} just spoke: "
-            f"if they speak English reply in English; if they speak Kannada reply in Kannada."
-        )
+        attempt = call.get("attempt", 1)
+        lang    = call.get("lang") or p.get("language") or "kn"
+        cfg     = _elder_config(lang)
         family_contacts = [c for c in p["contacts"] if c["id"] != "ambulance"]
-        first_family = family_contacts[0] if family_contacts else None
-        family_desc = (
+        first_family    = family_contacts[0] if family_contacts else None
+        family_desc     = (
             f"your {first_family['relation']} {first_family['name']}"
             if first_family else "your family"
         )
@@ -268,8 +286,8 @@ def _config_for_call(call):
             )
             cfg.update({
                 "system_prompt": (
-                    f"You are ElderEcho. Urgent wellness check for {p['name']} ({cn}), age {p['age']}. "
-                    f"{lang_instr}\n\n"
+                    f"You are ElderEcho. Urgent wellness check for {p['name']} ({cn}), age {p['age']}.\n\n"
+                    f"{_LANG_RULES}\n\n"
                     f"Ask: \"{cn}, are you okay? What happened?\" Listen carefully.\n\n"
                     "Then act based on what you hear:\n\n"
                     "── FINE ──\n"
@@ -282,12 +300,12 @@ def _config_for_call(call):
                     "→ Call report_status(level=\"emergency\", reason=<what they said>).\n\n"
                     "── CONCERN (pain, dizziness, minor fall, feeling unwell — not a red flag) ──\n"
                     "1. Give 1–2 short safe tips that fit — choose from:\n"
-                    "   \"Sit down slowly and rest.\"\n"
-                    "   \"Don't try to get up quickly.\"\n"
-                    "   \"Put a cold cloth on the painful area.\"\n"
-                    "   \"Take slow, deep breaths.\"\n"
+                    "   Kannada: \"ನಿಧಾನವಾಗಿ ಕೂರಿ ವಿಶ್ರಾಂತಿ ತೆಗೆಳ್ಳಿ.\" / English: \"Sit down slowly and rest.\"\n"
+                    "   Kannada: \"ಬೇಗ ಎದ್ದೇಳಲು ಪ್ರಯತ್ನಿಸಬೇಡಿ.\" / English: \"Don't try to get up quickly.\"\n"
+                    "   Kannada: \"ನೋವಿರುವ ಜಾಗದಲ್ಲಿ ತಣ್ಣನೆಯ ಬಟ್ಟೆ ಇಡಿ.\" / English: \"Put a cold cloth on the painful area.\"\n"
+                    "   Kannada: \"ನಿಧಾನವಾಗಿ ಆಳವಾಗಿ ಉಸಿರಾಡಿ.\" / English: \"Take slow, deep breaths.\"\n"
                     "   Never suggest medicines or doses. Never diagnose.\n"
-                    f"2. Ask: \"Shall I call {family_desc}?\"\n"
+                    f"2. Ask whether to call {family_desc}.\n"
                     "   Yes → call request_family_call(reason=<what they said>).\n"
                     "   No  → call report_status(level=\"concern\", reason=<what they said>).\n\n"
                     "Short sentences only. One question at a time."
@@ -302,14 +320,14 @@ def _config_for_call(call):
             )
             cfg.update({
                 "system_prompt": (
-                    f"You are ElderEcho. Second urgent check for {p['name']} ({cn}), age {p['age']}. "
-                    f"{lang_instr}\n\n"
+                    f"You are ElderEcho. Second urgent check for {p['name']} ({cn}), age {p['age']}.\n\n"
+                    f"{_LANG_RULES}\n\n"
                     "Say: can you hear me? Say anything at all.\n\n"
                     "If they respond and are okay → report_status(level=\"ok\", reason=<summary>).\n"
                     "If they mention pain, dizziness, or any problem:\n"
                     "  Red flags (chest pain / can't breathe) → report_status(level=\"ambulance\", reason=...).\n"
                     "  Serious (head injury / bleeding / can't move / confused) → report_status(level=\"emergency\", reason=...).\n"
-                    "  Other concern → give 1 safe tip, ask \"Shall I call {family_desc}?\"\n"
+                    f"  Other concern → give 1 safe tip, ask whether to call {family_desc}.\n"
                     "    Yes → request_family_call(reason=...). No → report_status(level=\"concern\", reason=...).\n"
                     "If no clear response → report_status(level=\"emergency\", reason=\"no response on second attempt\").\n"
                     "Very short sentences."
@@ -318,7 +336,60 @@ def _config_for_call(call):
                 "tools": [report_tool, req_family_tool],
             })
 
+    elif purpose == "chest_pain_check":
+        lang = call.get("lang") or p.get("language") or "kn"
+        cfg  = _elder_config(lang)
+        cp_tool = _tool(
+            "report_chest_pain",
+            (
+                "Report the outcome of the chest-pain symptom check. "
+                "red_flag=true if ANY symptom was present, unclear, or not answered. "
+                "red_flag=false ONLY if ALL three questions were clearly 'no'."
+            ),
+            call_id, "report_chest_pain",
+            [
+                {"name": "red_flag", "type": "boolean",
+                 "description": "true = ambulance needed; false = no red flags (but still call family)",
+                 "required": True, "location": "body"},
+                {"name": "answers", "type": "string",
+                 "description": "One-line summary of the three answers, e.g. 'spreading: no; sweating: yes; sudden: unclear'",
+                 "required": True, "location": "body"},
+            ],
+        )
+        first_msg = (
+            f"{cn}, ನಾನು ಡಾಕ್ಟರ್ ಅಲ್ಲ, ಆದರೆ ಕೆಲವು ಪ್ರಶ್ನೆ ಕೇಳುತ್ತೇನೆ, ನಂತರ ಯಾರಾದರೂ ಬರುತ್ತಾರೆ. "
+            f"ಎದೆ ನೋವು ಕೈ, ದವಡೆ, ಅಥವಾ ಬೆನ್ನಿಗೆ ಹರಡುತ್ತಿದೆಯೇ?" if lang == "kn"
+            else
+            f"{cn}, I'm not a doctor, so I'm going to ask a few quick questions "
+            f"and then get someone to check on you. "
+            f"First: is the chest pain spreading to your arm, jaw, or back?"
+        )
+        cfg.update({
+            "system_prompt": (
+                f"You are ElderEcho. {cn} reported chest pain.\n\n"
+                f"{_LANG_RULES}\n\n"
+                "Say you are not a doctor, you will ask a few quick questions, then get someone to help.\n\n"
+                "Ask these THREE questions one at a time, waiting for each answer:\n"
+                "1. English: \"Is the pain spreading to your arm, jaw, or back?\"\n"
+                "   Kannada: \"ನೋವು ಕೈ, ದವಡೆ, ಅಥವಾ ಬೆನ್ನಿಗೆ ಹರಡುತ್ತಿದೆಯೇ?\"\n"
+                "2. English: \"Are you sweating, breathless, or feeling dizzy?\"\n"
+                "   Kannada: \"ಬೆವರು, ಉಸಿರಾಟ ಸಮಸ್ಯೆ, ಅಥವಾ ತಲೆ ತಿರುಗುತ್ತಿದೆಯೇ?\"\n"
+                "3. English: \"Did the pain start suddenly, or is it very strong?\"\n"
+                "   Kannada: \"ನೋವು ಇದ್ದಕ್ಕಿದ್ದಂತೆ ಬಂತೇ, ಅಥವಾ ತುಂಬಾ ತೀವ್ರವಾಗಿದೆಯೇ?\"\n\n"
+                "Ask each question in the elder's language (follow LANGUAGE RULES above).\n\n"
+                "After all three answers (or ~30 seconds if no clear answer), call report_chest_pain:\n"
+                "  red_flag=true  → ANY yes, OR any unclear answer, OR no answer to a question.\n"
+                "  red_flag=false → ALL three clearly answered 'no'.\n"
+                "  answers → one-line summary of what they said for each question.\n\n"
+                "Do NOT diagnose. Do NOT suggest medicines. Do NOT say it is 'just gas' or reassure them it is nothing."
+            ),
+            "first_message": first_msg,
+            "tools": [cp_tool],
+        })
+
+    # ── family / ambulance calls (English only) ──────────────────────────────────
     elif purpose == "family_alert":
+        cfg       = _family_config()
         incident  = next((i for i in incidents if i["id"] == call.get("incident_id")), None)
         reason    = incident["reason"] if incident else "An incident"
         contact   = next((c for c in p["contacts"] if c["id"] == call.get("target")), {})
@@ -327,7 +398,7 @@ def _config_for_call(call):
         stmt_part  = f" {cn} said: '{elder_stmt}'." if elder_stmt else ""
         cfg.update({
             "system_prompt": (
-                "You are ElderEcho, a home safety assistant. Speak English. "
+                "You are ElderEcho, a home safety assistant. Speak English only. "
                 f"{reason} has been detected for {p['name']} ({cn}), age {p['age']}, "
                 f"at {p['address']}.{stmt_part} "
                 "Explain what happened in 2 sentences. "
@@ -349,54 +420,8 @@ def _config_for_call(call):
             )],
         })
 
-    elif purpose == "chest_pain_check":
-        lang      = p.get("language") or "kn"
-        lang_desc = "Kannada" if lang == "kn" else "English"
-        lang_instr = (
-            f"Start in {lang_desc}. "
-            f"Always reply in the language {cn} just spoke: "
-            f"if they speak English reply in English; if they speak Kannada reply in Kannada."
-        )
-        cp_tool = _tool(
-            "report_chest_pain",
-            (
-                "Report the outcome of the chest-pain symptom check. "
-                "red_flag=true if ANY symptom was present, unclear, or not answered. "
-                "red_flag=false ONLY if ALL three questions were clearly 'no'."
-            ),
-            call_id, "report_chest_pain",
-            [
-                {"name": "red_flag", "type": "boolean",
-                 "description": "true = ambulance needed; false = no red flags (but still call family)",
-                 "required": True, "location": "body"},
-                {"name": "answers", "type": "string",
-                 "description": "One-line summary of the three answers, e.g. 'spreading: no; sweating: yes; sudden: unclear'",
-                 "required": True, "location": "body"},
-            ],
-        )
-        cfg.update({
-            "system_prompt": (
-                f"You are ElderEcho. {cn} reported chest pain. {lang_instr}\n\n"
-                "Say: \"I'm not a doctor, so I'm going to ask a few quick questions and then get someone to check on you.\"\n\n"
-                "Ask these THREE questions one at a time, waiting for each answer:\n"
-                "1. \"Is the pain spreading to your arm, jaw, or back?\"\n"
-                "2. \"Are you sweating, breathless, or feeling dizzy?\"\n"
-                "3. \"Did the pain start suddenly, or is it very strong?\"\n\n"
-                "After all three answers (or ~30 seconds if no clear answer), call report_chest_pain:\n"
-                "  red_flag=true  → ANY yes, OR any unclear answer, OR no answer to a question.\n"
-                "  red_flag=false → ALL three clearly answered 'no'.\n"
-                "  answers → one-line summary of what they said for each question.\n\n"
-                "Do NOT diagnose. Do NOT suggest medicines. Do NOT say it is 'just gas' or reassure them it is nothing."
-            ),
-            "first_message": (
-                f"{cn}, I'm not a doctor, so I'm going to ask a few quick questions "
-                f"and then get someone to check on you. "
-                f"First: is the chest pain spreading to your arm, jaw, or back?"
-            ),
-            "tools": [cp_tool],
-        })
-
     elif purpose == "ambulance":
+        cfg        = _family_config()
         incident   = next((i for i in incidents if i["id"] == call.get("incident_id")), None)
         reason     = incident["reason"] if incident else "An incident"
         allergies  = ", ".join(p["allergies"]) if p["allergies"] else "none"
@@ -405,7 +430,7 @@ def _config_for_call(call):
         cfg.update({
             "system_prompt": (
                 "You are ElderEcho. SIMULATED AMBULANCE CALL — not a real dispatch. "
-                "Read the patient summary clearly and completely, then end the call."
+                "Speak English only. Read the patient summary clearly and completely, then end the call."
             ),
             "first_message": (
                 f"SIMULATED AMBULANCE DISPATCH. "
@@ -417,6 +442,9 @@ def _config_for_call(call):
                 f"This is a simulation."
             ),
         })
+
+    else:
+        cfg = _family_config()
 
     return cfg
 
@@ -457,6 +485,7 @@ async def _hk_start_call(target, purpose, incident_id=None, attempt=1):
         "created_at":  _now(),
         "transcript":  [],
         "context":     context,
+        "lang":        (PROFILE.get("language") or "kn") if target == "parent" else "en",
     }
     calls[call_id] = record
 
@@ -762,6 +791,8 @@ async def tool_set_language(call_id: str, request: Request):
     if lang in ("kn", "en"):
         PROFILE["language"] = lang
         _save_profile()
+        if call_id in calls:
+            calls[call_id]["lang"] = lang
         logger.info("set_language call=%s language=%s", call_id[:8], lang)
     return {"ok": True}
 
@@ -1012,6 +1043,32 @@ async def get_state():
         "notes":            [],
         "last_summary":     last_summary,
     }
+
+
+# ── debug ─────────────────────────────────────────────────────────────────────
+
+@app.get("/api/debug/config/{purpose}")
+async def debug_config(purpose: str, lang: str = "kn"):
+    """Return the exact JSON ElderEcho would send to HeyKoala for a given purpose + language."""
+    if lang not in ("kn", "en"):
+        raise HTTPException(400, "lang must be 'kn' or 'en'")
+    mock_call = {
+        "call_id":     "debug-00000000",
+        "purpose":     purpose,
+        "lang":        lang,
+        "attempt":     1,
+        "target":      "parent" if purpose not in ("family_alert", "ambulance") else "ravi",
+        "incident_id": None,
+    }
+    cfg = _config_for_call(mock_call)
+    # Redact API key from debug output
+    if "llm_config" in cfg and "config" in cfg["llm_config"]:
+        cfg["llm_config"] = dict(cfg["llm_config"])
+        cfg["llm_config"]["config"] = {
+            k: ("***" if k == "api_key" else v)
+            for k, v in cfg["llm_config"]["config"].items()
+        }
+    return cfg
 
 
 # ── static files ──────────────────────────────────────────────────────────────
