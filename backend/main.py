@@ -108,9 +108,10 @@ def _load_from_db() -> None:
     ).fetchall()
     for r in rows:
         c = json.loads(r[0])
-        # Calls that were in-flight are now dead; mark them ended.
+        # Calls that were in-flight when the server stopped are now dead;
+        # mark them "expired" so /api/poll never surfaces them.
         if c.get("status") in ("ringing", "active"):
-            c["status"] = "ended"
+            c["status"] = "expired"
         calls[c["call_id"]] = c
 
 
@@ -459,21 +460,33 @@ async def _hk_start_call(target, purpose, incident_id=None, attempt=1):
     }
     calls[call_id] = record
 
-    async with httpx.AsyncClient(timeout=30) as client:
-        resp = await client.post(
-            f"{HEYKOALA_BASE_URL}/webCall",
-            json={
-                "participant_name":          pname,
-                "participant_identity":       target,
-                "metadata":                  {"call_id": call_id, "purpose": purpose, "target": target},
-                "webhook_url":               f"{PUBLIC_BASE_URL}/voice/config",
-                "noise_cancellation":         True,
-                "noise_cancellation_provider": "krisp_viva",
-                "noise_cancellation_level":   75,
-            },
-            headers={"X-API-Key": HEYKOALA_API_KEY},
-        )
-        resp.raise_for_status()
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            resp = await client.post(
+                f"{HEYKOALA_BASE_URL}/webCall",
+                json={
+                    "participant_name":          pname,
+                    "participant_identity":       target,
+                    "metadata":                  {"call_id": call_id, "purpose": purpose, "target": target},
+                    "webhook_url":               f"{PUBLIC_BASE_URL}/voice/config",
+                    "noise_cancellation":         True,
+                    "noise_cancellation_provider": "krisp_viva",
+                    "noise_cancellation_level":   75,
+                },
+                headers={"X-API-Key": HEYKOALA_API_KEY},
+            )
+            resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        err_body = exc.response.text[:300]
+        logger.error("HeyKoala /webCall %s %s — %s", exc.response.status_code, call_id[:8], err_body)
+        record["status"] = "failed"
+        _persist_call(record)
+        raise RuntimeError(f"HeyKoala {exc.response.status_code}: {err_body}") from exc
+    except Exception as exc:
+        logger.error("HeyKoala /webCall error %s — %s", call_id[:8], exc)
+        record["status"] = "failed"
+        _persist_call(record)
+        raise
 
     data = resp.json()
     record["token"]     = data["token"]
@@ -661,7 +674,10 @@ async def api_call_start():
         raise HTTPException(500, "HEYKOALA_API_KEY not configured")
     if not PUBLIC_BASE_URL:
         raise HTTPException(500, "PUBLIC_BASE_URL not configured")
-    record = await _hk_start_call("parent", "checkin")
+    try:
+        record = await _hk_start_call("parent", "checkin")
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from exc
     return {"token": record["token"], "room_name": record["room_name"], "call_id": record["call_id"]}
 
 
@@ -670,7 +686,10 @@ async def api_checkin():
     """Dashboard 'Start check-in' button alias."""
     if not HEYKOALA_API_KEY or not PUBLIC_BASE_URL:
         raise HTTPException(500, "HEYKOALA_API_KEY or PUBLIC_BASE_URL not configured")
-    record = await _hk_start_call("parent", "checkin")
+    try:
+        record = await _hk_start_call("parent", "checkin")
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from exc
     return {"ok": True, "token": record["token"], "room_name": record["room_name"], "call_id": record["call_id"]}
 
 
@@ -817,10 +836,25 @@ async def set_language_api(request: Request):
 
 # ── call lifecycle ────────────────────────────────────────────────────────────
 
+def _is_live_ringing(call: dict, max_age: int = 60) -> bool:
+    """True only if the call is ringing, has a token, and is recent enough to be real."""
+    if call.get("status") != "ringing":
+        return False
+    if not call.get("token"):
+        return False
+    try:
+        # Strip timezone suffix for Python < 3.11 compatibility
+        ts = call["created_at"].split("+")[0].replace("Z", "")
+        created = datetime.fromisoformat(ts)
+        return (datetime.utcnow() - created).total_seconds() < max_age
+    except Exception:
+        return False
+
+
 @app.get("/api/poll/{who}")
 async def poll(who: str):
     target_calls = [c for c in calls.values() if c["target"] == who]
-    ringing = [c for c in target_calls if c["status"] == "ringing"]
+    ringing = [c for c in target_calls if _is_live_ringing(c)]
 
     # Latest call for this target regardless of status (used by contact.html after answering)
     latest_any = max(target_calls, key=lambda c: c["created_at"], default=None)
