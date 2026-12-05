@@ -238,7 +238,7 @@ def _config_for_call(call):
                 f"Report {cn}'s status. "
                 "level: 'ok' (fine), 'concern' (problem but declined family call), "
                 "'emergency' (serious — head injury / heavy bleeding / can't move / confusion), "
-                "'ambulance' (chest pain or can't breathe — skip straight to ambulance)."
+                "'ambulance' (chest pain or can't breathe — triggers urgent triage)."
             ),
             call_id, "report_status",
             [
@@ -346,6 +346,53 @@ def _config_for_call(call):
                   "description": "call_ambulance, coming, or handled",
                   "required": True, "location": "body"}],
             )],
+        })
+
+    elif purpose == "chest_pain_check":
+        lang      = p.get("language") or "kn"
+        lang_desc = "Kannada" if lang == "kn" else "English"
+        lang_instr = (
+            f"Start in {lang_desc}. "
+            f"Always reply in the language {cn} just spoke: "
+            f"if they speak English reply in English; if they speak Kannada reply in Kannada."
+        )
+        cp_tool = _tool(
+            "report_chest_pain",
+            (
+                "Report the outcome of the chest-pain symptom check. "
+                "red_flag=true if ANY symptom was present, unclear, or not answered. "
+                "red_flag=false ONLY if ALL three questions were clearly 'no'."
+            ),
+            call_id, "report_chest_pain",
+            [
+                {"name": "red_flag", "type": "boolean",
+                 "description": "true = ambulance needed; false = no red flags (but still call family)",
+                 "required": True, "location": "body"},
+                {"name": "answers", "type": "string",
+                 "description": "One-line summary of the three answers, e.g. 'spreading: no; sweating: yes; sudden: unclear'",
+                 "required": True, "location": "body"},
+            ],
+        )
+        cfg.update({
+            "system_prompt": (
+                f"You are ElderEcho. {cn} reported chest pain. {lang_instr}\n\n"
+                "Say: \"I'm not a doctor, so I'm going to ask a few quick questions and then get someone to check on you.\"\n\n"
+                "Ask these THREE questions one at a time, waiting for each answer:\n"
+                "1. \"Is the pain spreading to your arm, jaw, or back?\"\n"
+                "2. \"Are you sweating, breathless, or feeling dizzy?\"\n"
+                "3. \"Did the pain start suddenly, or is it very strong?\"\n\n"
+                "After all three answers (or ~30 seconds if no clear answer), call report_chest_pain:\n"
+                "  red_flag=true  → ANY yes, OR any unclear answer, OR no answer to a question.\n"
+                "  red_flag=false → ALL three clearly answered 'no'.\n"
+                "  answers → one-line summary of what they said for each question.\n\n"
+                "Do NOT diagnose. Do NOT suggest medicines. Do NOT say it is 'just gas' or reassure them it is nothing."
+            ),
+            "first_message": (
+                f"{cn}, I'm not a doctor, so I'm going to ask a few quick questions "
+                f"and then get someone to check on you. "
+                f"First: is the chest pain spreading to your arm, jaw, or back?"
+            ),
+            "tools": [cp_tool],
         })
 
     elif purpose == "ambulance":
@@ -529,62 +576,73 @@ async def _escalate(reason, source):
                 break
             step(f"{cn} didn't answer ({attempt}/2)")
 
-        # Act on what the elder said (or didn't say)
-        if elder_verdict == "concern":
-            # Elder declined family call; already logged by tool handler
-            resolve("concern_noted")
-            return
-        if elder_verdict == "ambulance":
-            inc["step"] = "ambulance"
+        # ── Act on what the elder said (or didn't say) ───────────────────────
+
+        async def do_ambulance():
+            inc["step"]    = "ambulance"
             inc["step_at"] = _now()
-            step("Red flag — calling ambulance (SIMULATED)", simulated=True)
+            step("Calling ambulance (SIMULATED)", simulated=True)
             try:
                 await _hk_start_call("ambulance", "ambulance", incident_id)
             except Exception as e:
                 step(f"Ambulance call error: {e}")
-            resolve("Ambulance dispatched (simulated)")
+
+        async def do_contact_escalation():
+            """Ravi×2 → Priya×2 → Suresh×2. Returns 'resolved', 'ambulance', or 'exhausted'."""
+            for cid, cname in CONTACT_SEQUENCE:
+                for attempt in (1, 2):
+                    inc["step"]    = f"contact:{cid}:{attempt}"
+                    inc["step_at"] = _now()
+                    step(f"Calling {cname} ({attempt}/2)")
+                    try:
+                        c = await _hk_start_call(cid, "family_alert", incident_id, attempt=attempt)
+                        decision = await _wait_decision(c["call_id"], RING_SECONDS)
+                        if decision == "call_ambulance":
+                            step(f"{cname} requested ambulance")
+                            return "ambulance"
+                        elif decision == "coming":
+                            resolve(f"{cname} is coming")
+                            return "resolved"
+                        elif decision == "handled":
+                            resolve(f"{cname} handled the situation")
+                            return "resolved"
+                        else:
+                            step(f"{cname} didn't answer")
+                    except Exception as e:
+                        step(f"Alert {cname} error: {e}")
+            return "exhausted"
+
+        if elder_verdict == "concern":
+            resolve("concern_noted")
+            return
+
+        if elder_verdict == "ambulance":
+            # Chest pain / can't breathe → triage call before dispatching
+            inc["step"]    = "chest_pain_check"
+            inc["step_at"] = _now()
+            step("Chest pain — running symptom check")
+            cp_call   = await _hk_start_call("parent", "chest_pain_check", incident_id)
+            cp_verdict = await _wait_verdict(cp_call["call_id"], CHECK_SECONDS)
+            # chest_pain_safe (all three clearly no): safe tips given; call family only
+            # chest_pain_red or no tool call (safe default): ambulance + family in parallel
+            if cp_verdict == "chest_pain_safe":
+                family_result = await do_contact_escalation()
+                if family_result != "resolved":
+                    await do_ambulance()
+                    resolve("Ambulance dispatched after chest-pain concern (simulated)")
+            else:
+                await asyncio.gather(do_ambulance(), do_contact_escalation(), return_exceptions=True)
+                resolve("Ambulance + family alerted (simulated)")
             return
 
         if elder_verdict is None:
             step(f"{cn} didn't respond — escalating to contacts")
-        # elder_verdict "emergency" or "family_requested" → fall through to contact escalation
+        # elder_verdict "emergency" or "family_requested" → fall through
 
-        # Contact escalation: 2 attempts per contact
-        skip_to_ambulance = False
-        for cid, cname in CONTACT_SEQUENCE:
-            if skip_to_ambulance:
-                break
-            for attempt in (1, 2):
-                inc["step"] = f"contact:{cid}:{attempt}"
-                inc["step_at"] = _now()
-                step(f"Calling {cname} ({attempt}/2)")
-                try:
-                    call = await _hk_start_call(cid, "family_alert", incident_id, attempt=attempt)
-                    decision = await _wait_decision(call["call_id"], RING_SECONDS)
-                    if decision == "call_ambulance":
-                        step(f"{cname} requested ambulance")
-                        skip_to_ambulance = True
-                        break
-                    elif decision == "coming":
-                        resolve(f"{cname} is coming")
-                        return
-                    elif decision == "handled":
-                        resolve(f"{cname} handled the situation")
-                        return
-                    else:
-                        step(f"{cname} didn't answer")
-                except Exception as e:
-                    step(f"Alert {cname} error: {e}")
-
-        # (f) Ambulance
-        inc["step"] = "ambulance"
-        inc["step_at"] = _now()
-        step("Calling ambulance (SIMULATED)", simulated=True)
-        try:
-            await _hk_start_call("ambulance", "ambulance", incident_id)
-        except Exception as e:
-            step(f"Ambulance call error: {e}")
-        resolve("Ambulance dispatched (simulated)")
+        family_result = await do_contact_escalation()
+        if family_result != "resolved":
+            await do_ambulance()
+            resolve("Ambulance dispatched (simulated)")
 
     except Exception as e:
         step(f"Unexpected error: {e}")
@@ -710,6 +768,32 @@ async def tool_request_family_call(call_id: str, request: Request):
     calls[call_id]["verdict"] = "family_requested"
     _persist_call(calls[call_id])
     logger.info("request_family_call call=%s reason=%s", call_id[:8], reason)
+    return {"ok": True}
+
+
+@app.post("/tools/{call_id}/report_chest_pain")
+async def tool_report_chest_pain(call_id: str, request: Request):
+    _require_tool_auth(request)
+    if call_id not in calls:
+        raise HTTPException(404, "Call not found")
+    body     = await request.json()
+    red_flag = body.get("red_flag", True)   # default to true (safe side)
+    answers  = body.get("answers", "")
+    cn       = PROFILE.get("call_name", PROFILE["name"])
+    inc_id   = calls[call_id].get("incident_id")
+    inc      = next((i for i in incidents if i["id"] == inc_id), None) if inc_id else None
+    if inc:
+        _inc_step(inc, f"{cn} reported chest pain")
+        if answers:
+            _inc_step(inc, f"Symptom check: {answers}")
+        if red_flag:
+            _inc_step(inc, "Red flag → ambulance + family")
+        else:
+            _inc_step(inc, "No red flags → tips given, calling family")
+    # Verdict drives _escalate: "chest_pain_red" or "chest_pain_safe"
+    calls[call_id]["verdict"] = "chest_pain_red" if red_flag else "chest_pain_safe"
+    _persist_call(calls[call_id])
+    logger.info("report_chest_pain call=%s red_flag=%s", call_id[:8], red_flag)
     return {"ok": True}
 
 
