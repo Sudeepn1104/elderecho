@@ -98,7 +98,7 @@
       min-height: 1.4em;
       color: #7a6555;
     }
-    #status.error    { color: #c0392b; }
+    #status.error     { color: #c0392b; }
     #status.listening { color: #27ae60; font-weight: 600; }
     #status.thinking  { color: #2980b9; font-weight: 600; }
     #status.speaking  { color: #8e44ad; font-weight: 600; }
@@ -146,14 +146,15 @@
   <script type="module">
     import { HeyKoalaCall } from "https://cdn.jsdelivr.net/npm/@heykoalaai/client/+esm";
 
-    let call = null;
-    let muted = false;
+    let call           = null;
+    let currentCallId  = null;
+    let muted          = false;
 
-    const callBtn     = document.getElementById('call-btn');
-    const controls    = document.getElementById('call-controls');
-    const muteBtn     = document.getElementById('mute-btn');
-    const endBtn      = document.getElementById('end-btn');
-    const statusEl    = document.getElementById('status');
+    const callBtn      = document.getElementById('call-btn');
+    const controls     = document.getElementById('call-controls');
+    const muteBtn      = document.getElementById('mute-btn');
+    const endBtn       = document.getElementById('end-btn');
+    const statusEl     = document.getElementById('status');
     const transcriptEl = document.getElementById('transcript');
 
     const STATUS_LABEL = {
@@ -164,21 +165,26 @@
       ended:      'Call ended.',
     };
 
+    const PURPOSE_LABEL = {
+      checkin:         '📞 Check-in',
+      emergency_check: '🚨 Emergency check',
+      family_alert:    '📢 Family alert',
+      ambulance:       '🚑 Ambulance (simulated)',
+    };
+
     function setStatus(msg, cls) {
       statusEl.textContent = msg;
       statusEl.className = cls || '';
     }
 
+    // ── transcript ────────────────────────────────────────────────────────────
     const liveLines = {};
 
-    // Resolve the display label from whichever field the SDK uses.
-    // Raw value is preserved as the liveLines key so the same speaker
-    // keeps updating its own line regardless of what the field is called.
     function resolveLabel(t) {
       const raw = String(t.speaker ?? t.role ?? t.participant ?? '').toLowerCase();
       if (!raw || raw === 'user') return 'Amma';
       if (['agent', 'assistant', 'ai', 'bot'].some(v => raw.includes(v))) return 'ElderEcho';
-      return raw; // fallback: show raw value so it's visible in the UI
+      return raw;
     }
 
     function speakerKey(t) {
@@ -187,7 +193,7 @@
 
     function upsertLine(t, final) {
       const label = resolveLabel(t);
-      const key = speakerKey(t);
+      const key   = speakerKey(t);
       if (!liveLines[key]) {
         const el = document.createElement('div');
         el.className = 'transcript-line live';
@@ -202,20 +208,52 @@
       transcriptEl.scrollTop = transcriptEl.scrollHeight;
     }
 
+    function clearTranscript() {
+      transcriptEl.innerHTML = '';
+      Object.keys(liveLines).forEach(k => delete liveLines[k]);
+    }
+
+    // ── lifecycle ─────────────────────────────────────────────────────────────
+    function notifyJoined(cid)  { fetch(`/api/calls/${cid}/joined`, { method: 'POST' }).catch(() => {}); }
+    function notifyEnded(cid)   { fetch(`/api/calls/${cid}/ended`,  { method: 'POST' }).catch(() => {}); }
+
     function resetToIdle() {
       callBtn.disabled = false;
       controls.style.display = 'none';
       muteBtn.textContent = '🎙 Mute';
       muteBtn.classList.remove('muted');
       muted = false;
-      call = null;
+      call  = null;
+      currentCallId = null;
     }
 
+    function attachCallHandlers(cid, purposeLabel) {
+      call.on('status', (s) => {
+        const label = STATUS_LABEL[s] ?? s;
+        setStatus(purposeLabel ? `${purposeLabel} · ${label}` : label, s === 'connecting' ? '' : s);
+        if (s === 'ended') {
+          notifyEnded(cid);
+          resetToIdle();
+        }
+      });
+
+      call.on('transcript', (t) => {
+        console.log('transcript full event:', JSON.stringify(t));
+        upsertLine(t, t.final);
+      });
+
+      call.on('error', (e) => {
+        setStatus(`Error ${e.code}: ${e.message}`, 'error');
+        notifyEnded(cid);
+        resetToIdle();
+      });
+    }
+
+    // ── manual start ──────────────────────────────────────────────────────────
     callBtn.addEventListener('click', async () => {
       callBtn.disabled = true;
       setStatus('Connecting…');
-      transcriptEl.innerHTML = '';
-      Object.keys(liveLines).forEach(k => delete liveLines[k]);
+      clearTranscript();
 
       try {
         const res = await fetch('/api/call/start', { method: 'POST' });
@@ -223,26 +261,14 @@
           const err = await res.json().catch(() => ({}));
           throw new Error(err.detail || `HTTP ${res.status}`);
         }
-        const { token } = await res.json();
+        const { token, call_id } = await res.json();
+        currentCallId = call_id;
 
         call = new HeyKoalaCall();
-
-        call.on('status', (s) => {
-          setStatus(STATUS_LABEL[s] ?? s, s === 'connecting' ? '' : s);
-          if (s === 'ended') resetToIdle();
-        });
-
-        call.on('transcript', (t) => {
-          console.log('transcript full event:', JSON.stringify(t));
-          upsertLine(t, t.final);
-        });
-
-        call.on('error', (e) => {
-          setStatus(`Error ${e.code}: ${e.message}`, 'error');
-          resetToIdle();
-        });
+        attachCallHandlers(call_id, PURPOSE_LABEL.checkin);
 
         await call.start({ token });
+        notifyJoined(call_id);
         controls.style.display = 'flex';
 
       } catch (e) {
@@ -262,6 +288,42 @@
     endBtn.addEventListener('click', () => {
       if (call) call.end();
     });
+
+    // ── auto-join polling ─────────────────────────────────────────────────────
+    async function autoJoin(incoming) {
+      if (call) return; // already in a call
+      currentCallId = incoming.call_id;
+      callBtn.disabled = true;
+      clearTranscript();
+      setStatus(`Incoming: ${PURPOSE_LABEL[incoming.purpose] ?? incoming.purpose}…`);
+
+      notifyJoined(incoming.call_id);
+
+      try {
+        call = new HeyKoalaCall();
+        attachCallHandlers(incoming.call_id, PURPOSE_LABEL[incoming.purpose] ?? incoming.purpose);
+
+        await call.start({ token: incoming.token });
+        controls.style.display = 'flex';
+
+      } catch (e) {
+        setStatus('Auto-join error: ' + e.message, 'error');
+        notifyEnded(incoming.call_id);
+        callBtn.disabled = false;
+        call          = null;
+        currentCallId = null;
+      }
+    }
+
+    setInterval(async () => {
+      if (call) return;
+      try {
+        const res  = await fetch('/api/poll/parent');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.call) await autoJoin(data.call);
+      } catch {}
+    }, 1500);
   </script>
 </body>
 </html>

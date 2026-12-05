@@ -1,0 +1,14 @@
+{
+  "name": "Shantha Rao",
+  "call_name": "Amma",
+  "age": 72,
+  "address": "Kadri, Mangaluru",
+  "conditions": ["hypertension (BP)", "diabetes"],
+  "allergies": [],
+  "medicine": "Amlodipine 5mg at 8:00",
+  "contacts": [
+    {"id": "ravi",      "name": "Ravi",   "relation": "son"},
+    {"id": "suresh",    "name": "Suresh", "relation": "neighbour"},
+    {"id": "ambulance", "name": "Ambulance", "relation": "ambulance"}
+  ]
+}
