@@ -65,6 +65,13 @@ async def voice_config(request: Request):
         "system_prompt": "You are a friendly assistant. Reply briefly.",
         "model_type": "standard",
         "first_message": "Hello! Can you hear me?",
+        "llm_config": {
+            "provider": "bedrock",
+            "config": {
+                "model": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+                "temperature": 0.3,
+            },
+        },
     }
     # --- FULL PRODUCTION CONFIG (restore when done testing) ---
     # return {
