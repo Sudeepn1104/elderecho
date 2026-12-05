@@ -297,7 +297,8 @@ async def auth_middleware(request: Request, call_next):
             or path.startswith("/api/poll/")
             or path.startswith("/api/calls/")
             or path.startswith("/api/device/")
-            or path.startswith("/api/language")):
+            or path.startswith("/api/language")
+            or path == "/login.html"):
         return await call_next(request)
 
     protected = (
@@ -309,6 +310,9 @@ async def auth_middleware(request: Request, call_next):
 
     token = request.cookies.get("ee_session", "")
     if _verify_session(token):
+        # Logged-in but profile not set up yet → guide to setup
+        if path in ("/dashboard.html", "/dashboard") and not PROFILE.get("setup_complete"):
+            return RedirectResponse("/setup.html", status_code=302)
         return await call_next(request)
 
     if path.startswith("/api/"):
@@ -980,8 +984,8 @@ async def _escalate(reason, source):
         step(f"Resolved: {outcome}")  # also persists via _inc_step
 
     cn = PROFILE.get("call_name", PROFILE["name"])
-    source_label = "demo trigger" if source == "fall" else "pendant" if source == "pendant" else source
-    step(f"Fall detected ({source_label})")
+    source_label = "demo trigger" if source == "fall" else source
+    step(f"{reason} ({source_label})")
 
     # Build contact sequence from profile order; every contact gets 2 attempts
     CONTACT_SEQUENCE = [
@@ -1023,7 +1027,7 @@ async def _escalate(reason, source):
                 step(f"Ambulance call error: {e}")
 
         async def do_contact_escalation():
-            """Ravi×2 → Priya×2 → Suresh×2. Returns 'resolved', 'ambulance', or 'exhausted'."""
+            """Call each configured contact × 2 attempts. Returns 'resolved', 'ambulance', or 'exhausted'."""
             for cid, cname in CONTACT_SEQUENCE:
                 for attempt in (1, 2):
                     inc["step"]    = f"contact:{cid}:{attempt}"
@@ -1667,6 +1671,17 @@ async def get_state():
     # Contacts without ambulance entry
     contacts = [c for c in PROFILE.get("contacts", []) if c["id"] != "ambulance"]
 
+    # Return today's medicines from profile as pending items
+    profile_meds = PROFILE.get("medicines", [])
+    if profile_meds and isinstance(profile_meds, list):
+        medicines = [
+            {"name": m.get("name", ""), "dose": m.get("dose", ""),
+             "time": m.get("time", ""), "status": "pending"}
+            for m in profile_meds if isinstance(m, dict) and m.get("name")
+        ]
+    else:
+        medicines = []
+
     return {
         "profile":          PROFILE,
         "incident":         display_incident,
@@ -1675,7 +1690,7 @@ async def get_state():
         "recent_calls":     safe_calls,
         "contacts":         contacts,
         "status":           "emergency" if _active_incident else "ok",
-        "medicines":        [],
+        "medicines":        medicines,
         "notes":            [],
         "last_summary":     last_summary,
     }

@@ -149,3 +149,26 @@ def test_contact_page_accessible_without_login(monkeypatch):
     with TestClient(main.app, follow_redirects=False) as c:
         resp = c.get("/contact.html")
     assert resp.status_code != 302, "contact.html must not redirect to login"
+
+
+# ── first-time setup redirect ─────────────────────────────────────────────────
+
+def test_dashboard_redirects_to_setup_when_not_configured(monkeypatch):
+    """Logged-in user hitting /dashboard.html before first setup → redirect to /setup.html."""
+    monkeypatch.setattr(main, "LOGIN_REQUIRED", True)
+    monkeypatch.setitem(main.PROFILE, "setup_complete", False)
+    token = main._make_session_token()
+    with TestClient(main.app, follow_redirects=False) as c:
+        resp = c.get("/dashboard.html", cookies={"ee_session": token})
+    assert resp.status_code == 302
+    assert "/setup.html" in resp.headers["location"]
+
+
+def test_dashboard_no_redirect_when_setup_complete(monkeypatch):
+    """Logged-in user with completed setup can reach /dashboard.html directly."""
+    monkeypatch.setattr(main, "LOGIN_REQUIRED", True)
+    monkeypatch.setitem(main.PROFILE, "setup_complete", True)
+    token = main._make_session_token()
+    with TestClient(main.app, follow_redirects=False) as c:
+        resp = c.get("/dashboard.html", cookies={"ee_session": token})
+    assert resp.status_code == 200
