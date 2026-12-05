@@ -1,7 +1,10 @@
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import os
+import secrets
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -11,6 +14,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 load_dotenv()
@@ -30,7 +34,14 @@ USE_SARVAM_TTS     = os.getenv("USE_SARVAM_TTS", "false").lower() == "true"
 TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID", "")
 TWILIO_AUTH_TOKEN  = os.getenv("TWILIO_AUTH_TOKEN", "")
 TWILIO_FROM_NUMBER = os.getenv("TWILIO_FROM_NUMBER", "")
-USE_TWILIO         = bool(TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN and TWILIO_FROM_NUMBER)
+# REAL_PHONE_CALLS gates all outbound Twilio calls; must be true + creds present.
+REAL_PHONE_CALLS   = os.getenv("REAL_PHONE_CALLS", "false").lower() == "true"
+USE_TWILIO         = REAL_PHONE_CALLS and bool(TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN and TWILIO_FROM_NUMBER)
+
+DEVICE_SECRET    = os.getenv("DEVICE_SECRET", "")
+LOGIN_REQUIRED   = os.getenv("LOGIN_REQUIRED", "true").lower() == "true"
+DASHBOARD_PIN    = os.getenv("DASHBOARD_PIN", "1234")
+SESSION_SECRET   = os.getenv("SESSION_SECRET") or secrets.token_hex(32)
 
 # Startup warnings
 if not os.getenv("PUBLIC_BASE_URL", ""):
@@ -39,9 +50,15 @@ if not os.getenv("PUBLIC_BASE_URL", ""):
     logger.warning("Set PUBLIC_BASE_URL in .env to your ngrok/tunnel URL.")
     logger.warning("=" * 60)
 if USE_TWILIO:
-    logger.info("Twilio real-call notifications ENABLED (from %s)", TWILIO_FROM_NUMBER)
+    logger.info("Real phone calls ENABLED via Twilio (from %s)", TWILIO_FROM_NUMBER)
+elif REAL_PHONE_CALLS:
+    logger.warning("REAL_PHONE_CALLS=true but Twilio credentials missing — set TWILIO_* in .env")
 else:
-    logger.info("Twilio not configured — family contacts get web UI only (set TWILIO_* in .env to enable)")
+    logger.info("Real phone calls OFF (REAL_PHONE_CALLS=false) — set REAL_PHONE_CALLS=true + TWILIO_* to enable")
+if LOGIN_REQUIRED:
+    logger.info("Dashboard login ENABLED (PIN auth)")
+else:
+    logger.warning("Dashboard login DISABLED (LOGIN_REQUIRED=false) — set LOGIN_REQUIRED=true in production")
 
 # ── profile ───────────────────────────────────────────────────────────────────
 with open(Path(__file__).parent / "profile.json", encoding="utf-8") as _f:
@@ -1117,7 +1134,7 @@ async def poll(who: str):
     ringing = [c for c in target_calls if _is_live_ringing(c)]
 
     # Latest call for this target regardless of status (used by contact.html after answering)
-    latest_any = max(target_calls, key=lambda c: c["created_at"], default=None)
+    latest_any = max(target_calls, key=lambda c: c.get("created_at", ""), default=None)
     latest_safe = None
     if latest_any:
         latest_safe = {k: v for k, v in latest_any.items() if k not in ("token", "transcript")}

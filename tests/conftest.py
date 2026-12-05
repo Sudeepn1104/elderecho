@@ -9,6 +9,10 @@ os.environ.setdefault("HEYKOALA_API_KEY",   "test-hk-key")
 os.environ.setdefault("PUBLIC_BASE_URL",    "http://localhost:8000")
 os.environ.setdefault("OPENROUTER_API_KEY", "test-or-key")
 os.environ.setdefault("USE_SARVAM_TTS",     "false")
+os.environ.setdefault("REAL_PHONE_CALLS",   "false")
+os.environ.setdefault("DEVICE_SECRET",      "test-device-secret")
+os.environ.setdefault("LOGIN_REQUIRED",     "false")   # auth disabled in tests
+os.environ.setdefault("DASHBOARD_PIN",      "1234")
 
 import pytest
 from fastapi.testclient import TestClient
