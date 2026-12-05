@@ -60,44 +60,51 @@ async def voice_config(request: Request):
     body = await request.json()
     logger.info("voice/config webhook: %s", body)
 
+    # --- TESTING CONFIG ---
     return {
+        "system_prompt": "You are a friendly assistant. Reply briefly.",
         "model_type": "standard",
-        "uninterruptible_greeting": False,
-        "system_prompt": (
-            "You are ElderEcho, a warm companion for an elderly woman you call Amma. "
-            "Speak simple Kannada by default; if she speaks English, reply in English. "
-            "Short sentences, one question at a time."
-        ),
-        "first_message": "ನಮಸ್ಕಾರ ಅಮ್ಮಾ, ಹೇಗಿದ್ದೀರಾ?",
-        "stt_config": {
-            "provider": "sarvam",
-            "config": {"model": "saaras:v4", "language": "unknown"},
-        },
-        "llm_config": {
-            "provider": "bedrock",
-            "config": {
-                "model": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
-                "temperature": 0.3,
-            },
-        },
-        "tts_config": {
-            "provider": "sarvam",
-            "config": {
-                "model": "bulbul:v4-flash",
-                "target_language_code": "kn-IN",
-                "speaker": "chaitra_kn_conversation",
-            },
-        },
-        "call_event_webhook": {
-            "webhook_url": f"{PUBLIC_BASE_URL}/voice/events",
-            "call_events": [
-                "room_started",
-                "room_finished",
-                "participant_joined",
-                "participant_left",
-            ],
-        },
+        "first_message": "Hello! Can you hear me?",
     }
+    # --- FULL PRODUCTION CONFIG (restore when done testing) ---
+    # return {
+    #     "model_type": "standard",
+    #     "uninterruptible_greeting": False,
+    #     "system_prompt": (
+    #         "You are ElderEcho, a warm companion for an elderly woman you call Amma. "
+    #         "Speak simple Kannada by default; if she speaks English, reply in English. "
+    #         "Short sentences, one question at a time."
+    #     ),
+    #     "first_message": "ನಮಸ್ಕಾರ ಅಮ್ಮಾ, ಹೇಗಿದ್ದೀರಾ?",
+    #     "stt_config": {
+    #         "provider": "sarvam",
+    #         "config": {"model": "saaras:v4", "language": "unknown"},
+    #     },
+    #     "llm_config": {
+    #         "provider": "bedrock",
+    #         "config": {
+    #             "model": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+    #             "temperature": 0.3,
+    #         },
+    #     },
+    #     "tts_config": {
+    #         "provider": "sarvam",
+    #         "config": {
+    #             "model": "bulbul:v4-flash",
+    #             "target_language_code": "kn-IN",
+    #             "speaker": "chaitra_kn_conversation",
+    #         },
+    #     },
+    #     "call_event_webhook": {
+    #         "webhook_url": f"{PUBLIC_BASE_URL}/voice/events",
+    #         "call_events": [
+    #             "room_started",
+    #             "room_finished",
+    #             "participant_joined",
+    #             "participant_left",
+    #         ],
+    #     },
+    # }
 
 
 @app.post("/voice/events")
