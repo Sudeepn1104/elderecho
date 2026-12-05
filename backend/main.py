@@ -329,11 +329,21 @@ _LANG_RULES = (
     "- Never switch languages mid-sentence."
 )
 
+_LANG_RULES_MIX = (
+    "LANGUAGE RULES — Mix mode\n"
+    "- Blend Kannada and English naturally as many South Indian families speak.\n"
+    "- Use Kannada for warmth and familiarity; English for medical terms, numbers, and clarity.\n"
+    "- Mid-sentence code-switching is natural: 'ಅಮ್ಮಾ, how are you feeling today?'\n"
+    "- Do not force 100% Kannada or 100% English for a full turn.\n"
+    "- Medicine names, medical terms, and proper nouns stay in English.\n"
+)
+
 
 def _elder_config(lang: str) -> dict:
     """STT + LLM config for elder-facing calls, keyed to language.
     TTS is added only when USE_SARVAM_TTS=true; default TTS avoids silence risk."""
-    stt_lang = "kn-IN" if lang == "kn" else "en-IN"
+    # mix → kn-IN STT (the agent will understand Kannada-English mixing)
+    stt_lang = "en-IN" if lang == "en" else "kn-IN"
     cfg: dict = {
         "model_type": "standard",
         "background_sound": False,
@@ -501,54 +511,91 @@ def _config_for_call(call):
     gender     = p.get("gender", "female")
     elder_desc = "elderly woman" if gender == "female" else "elderly man"
 
+    # Pronoun for elder (used in family-side messages)
+    elder_pron = "He" if gender == "male" else "She"
+
     # ── elder calls ──────────────────────────────────────────────────────────────
     if purpose == "checkin":
-        lang = call.get("lang") or p.get("language") or "kn"
-        cfg  = _elder_config(lang)
+        lang = call.get("lang") or p.get("language") or None
+        cfg  = _elder_config(lang or "kn")
+
         set_lang_tool = _tool(
             "set_language",
-            "Save the elder's preferred language.",
+            "Save the elder's preferred language for all future calls.",
             call_id, "set_language",
             [{"name": "language", "type": "string",
-              "description": "kn for Kannada, en for English",
+              "description": "kn for Kannada only, en for English only, mix for natural Kannada-English mixing",
               "required": True, "location": "body"}],
         )
-        # Build a friendly list of contacts the agent can reference
-        family_contacts = [c for c in p["contacts"] if c["id"] != "ambulance"]
+
+        # Include all contacts (family + ambulance) so the agent can call any of them
+        all_contacts = p["contacts"]
         contact_opts = "; ".join(
-            f"{c['id']} ({c['relation']} {c['name']})" for c in family_contacts
+            f"{c['id']} ({c['relation']}, {c['name']})" for c in all_contacts
         )
+        # Build relation list from actual profile for the call instruction
+        relation_desc = "/".join(
+            dict.fromkeys(c["relation"] for c in all_contacts if c["id"] != "ambulance")
+        ) or "family member"
+
         call_family_tool = _tool(
             "call_family_member",
             (
-                f"Call a family member when {cn} asks to speak with someone. "
-                f"Available contacts: {contact_opts}."
+                f"Call a family member or the ambulance when {cn} asks to speak with or summon someone. "
+                f"Accepts contact_id OR the 'who' field with a name, relation, or Kannada word "
+                f"(ಮಗ=son, ಮಗಳು=daughter, ನೆರೆಹೊರೆ=neighbour, ಆಂಬ್ಯುಲೆನ್ಸ್=ambulance). "
+                f"Available: {contact_opts}."
             ),
             call_id, "call_family_member",
             [
                 {"name": "contact_id", "type": "string",
                  "description": f"ID of the contact to call. Options: {contact_opts}",
-                 "required": True, "location": "body"},
+                 "required": False, "location": "body"},
+                {"name": "who", "type": "string",
+                 "description": "Name, relation (English or Kannada) if contact_id not known",
+                 "required": False, "location": "body"},
                 {"name": "reason", "type": "string",
-                 "description": f"Why {cn} wants to call (e.g. 'wants to chat', 'has a question')",
+                 "description": f"Why {cn} wants to call",
                  "required": False, "location": "body"},
             ],
         )
+
+        # If no language preference → ask first
+        if not lang:
+            cfg.update({
+                "system_prompt": (
+                    f"You are ElderEcho, a warm companion for {cn}.\n\n"
+                    "FIRST: ask which language they prefer using the first_message, then call set_language:\n"
+                    "- Kannada / ಕನ್ನಡ / ಆಗಲಿ → language='kn'\n"
+                    "- English → language='en'\n"
+                    "- mix / both / ಎರಡೂ / mixed → language='mix'\n"
+                    "After saving the language, continue the check-in normally using that language.\n"
+                    "Check-in topics: wellness, medicines taken, any discomfort. "
+                    "Short sentences, one question at a time.\n\n"
+                    f"If {cn} asks to call someone ({relation_desc} or by name), "
+                    "use call_family_member immediately."
+                ),
+                "first_message": "ನಮಸ್ಕಾರ! ಕನ್ನಡ, English, ಅಥವಾ ಎರಡೂ ಸೇರಿಸಿ ಮಾತನಾಡೋಣವಾ?",
+                "tools": [set_lang_tool, call_family_tool],
+            })
+            return cfg
+
+        lang_rules = _LANG_RULES_MIX if lang == "mix" else _LANG_RULES
         first_msg = (
-            f"ನಮಸ್ಕಾರ {cn}, ಹೇಗಿದ್ದೀರಾ?" if lang == "kn"
+            f"ನಮಸ್ಕಾರ {cn}, ಹೇಗಿದ್ದೀರಾ?" if lang in ("kn", "mix")
             else f"Hello {cn}, how are you today?"
         )
         call_instr = (
-            f"If {cn} asks to call someone (son, daughter, neighbour, or by name), "
+            f"If {cn} asks to call someone ({relation_desc} or by name), "
             "use call_family_member immediately with the matching contact_id. "
-            "Then tell her their phone is ringing."
+            f"Tell {cn} their phone is ringing."
         )
         cfg.update({
             "system_prompt": (
                 f"You are ElderEcho, a warm companion for an {elder_desc} you call {cn}. "
                 f"Short sentences, one question at a time.\n\n"
                 f"{call_instr}\n\n"
-                f"{_LANG_RULES}"
+                f"{lang_rules}"
             ),
             "first_message": first_msg,
             "tools": [set_lang_tool, call_family_tool],
@@ -558,6 +605,7 @@ def _config_for_call(call):
         attempt = call.get("attempt", 1)
         lang    = call.get("lang") or p.get("language") or "kn"
         cfg     = _elder_config(lang)
+        lang_rules = _LANG_RULES_MIX if lang == "mix" else _LANG_RULES
         family_contacts = [c for c in p["contacts"] if c["id"] != "ambulance"]
         first_family    = family_contacts[0] if family_contacts else None
         family_desc     = (
@@ -594,13 +642,13 @@ def _config_for_call(call):
         )
         if attempt == 1:
             first_msg = (
-                f"{cn}, ನೀವು ಸರಿ ಇದ್ದೀರಾ? ಏನಾಯಿತು?" if lang == "kn"
+                f"{cn}, ನೀವು ಸರಿ ಇದ್ದೀರಾ? ಏನಾಯಿತು?" if lang in ("kn", "mix")
                 else f"{cn}, are you okay? What happened?"
             )
             cfg.update({
                 "system_prompt": (
                     f"You are ElderEcho. Urgent wellness check for {p['name']} ({cn}), age {p['age']}.\n\n"
-                    f"{_LANG_RULES}\n\n"
+                    f"{lang_rules}\n\n"
                     f"Ask: \"{cn}, are you okay? What happened?\" Listen carefully.\n\n"
                     "Then act based on what you hear:\n\n"
                     "── FINE ──\n"
@@ -628,13 +676,13 @@ def _config_for_call(call):
             })
         else:
             first_msg = (
-                f"{cn}, ನನ್ನ ಮಾತು ಕೇಳಿಸುತ್ತಿದೆಯೇ? ಏನಾದರೂ ಹೇಳಿ." if lang == "kn"
+                f"{cn}, ನನ್ನ ಮಾತು ಕೇಳಿಸುತ್ತಿದೆಯೇ? ಏನಾದರೂ ಹೇಳಿ." if lang in ("kn", "mix")
                 else f"{cn}, can you hear me? Say anything at all."
             )
             cfg.update({
                 "system_prompt": (
                     f"You are ElderEcho. Second urgent check for {p['name']} ({cn}), age {p['age']}.\n\n"
-                    f"{_LANG_RULES}\n\n"
+                    f"{lang_rules}\n\n"
                     "Say: can you hear me? Say anything at all.\n\n"
                     "If they respond and are okay → report_status(level=\"ok\", reason=<summary>).\n"
                     "If they mention pain, dizziness, or any problem:\n"
@@ -669,9 +717,10 @@ def _config_for_call(call):
                  "required": True, "location": "body"},
             ],
         )
+        lang_rules = _LANG_RULES_MIX if lang == "mix" else _LANG_RULES
         first_msg = (
             f"{cn}, ನಾನು ಡಾಕ್ಟರ್ ಅಲ್ಲ, ಆದರೆ ಕೆಲವು ಪ್ರಶ್ನೆ ಕೇಳುತ್ತೇನೆ, ನಂತರ ಯಾರಾದರೂ ಬರುತ್ತಾರೆ. "
-            f"ಎದೆ ನೋವು ಕೈ, ದವಡೆ, ಅಥವಾ ಬೆನ್ನಿಗೆ ಹರಡುತ್ತಿದೆಯೇ?" if lang == "kn"
+            f"ಎದೆ ನೋವು ಕೈ, ದವಡೆ, ಅಥವಾ ಬೆನ್ನಿಗೆ ಹರಡುತ್ತಿದೆಯೇ?" if lang in ("kn", "mix")
             else
             f"{cn}, I'm not a doctor, so I'm going to ask a few quick questions "
             f"and then get someone to check on you. "
@@ -680,7 +729,7 @@ def _config_for_call(call):
         cfg.update({
             "system_prompt": (
                 f"You are ElderEcho. {cn} reported chest pain.\n\n"
-                f"{_LANG_RULES}\n\n"
+                f"{lang_rules}\n\n"
                 "Say you are not a doctor, you will ask a few quick questions, then get someone to help.\n\n"
                 "Ask these THREE questions one at a time, waiting for each answer:\n"
                 "1. English: \"Is the pain spreading to your arm, jaw, or back?\"\n"
@@ -709,11 +758,11 @@ def _config_for_call(call):
             "system_prompt": (
                 "You are ElderEcho, a home companion assistant. Speak English only. "
                 f"{cn} would like to have a chat with {name}. "
-                "Tell them warmly that Amma wants to talk. Ask if they can speak now."
+                f"Tell them warmly that {cn} wants to talk. Ask if they can speak now."
             ),
             "first_message": (
                 f"Hello {name}! {cn} would like to have a chat with you. "
-                "She's doing well and would love to talk. Can you speak now?"
+                f"{elder_pron}'s doing well and would love to talk. Can you speak now?"
             ),
         })
 
@@ -766,7 +815,7 @@ def _config_for_call(call):
                 f"Patient: {p['name']}. Age: {p['age']}. Address: {p['address']}. "
                 f"Situation: {reason}.{stmt_part} "
                 f"Medical conditions: {', '.join(p['conditions'])}. "
-                f"Current medication: {p['medicine']}. "
+                f"Current medication: {_medicines_str(p)}. "
                 f"Allergies: {allergies}. "
                 f"This is a simulation."
             ),
@@ -1154,8 +1203,8 @@ async def tool_set_language(call_id: str, request: Request):
     lang = body.get("language", "")
     if not lang:
         return {"ok": False, "error": "missing param: language"}
-    if lang not in ("kn", "en"):
-        return {"ok": False, "error": "language must be kn or en"}
+    if lang not in ("kn", "en", "mix"):
+        return {"ok": False, "error": "language must be kn, en, or mix"}
     PROFILE["language"] = lang
     _save_profile()
     if call_id in calls:
@@ -1359,8 +1408,8 @@ async def get_language():
 async def set_language_api(request: Request):
     body = await request.json()
     lang = body.get("language", "")
-    if lang not in ("kn", "en"):
-        raise HTTPException(400, "language must be 'kn' or 'en'")
+    if lang not in ("kn", "en", "mix"):
+        raise HTTPException(400, "language must be 'kn', 'en', or 'mix'")
     PROFILE["language"] = lang
     _save_profile()
     return {"ok": True, "language": lang}
@@ -1585,8 +1634,8 @@ async def get_state():
 @app.get("/api/debug/config/{purpose}")
 async def debug_config(purpose: str, lang: str = "kn"):
     """Return the exact JSON ElderEcho would send to HeyKoala for a given purpose + language."""
-    if lang not in ("kn", "en"):
-        raise HTTPException(400, "lang must be 'kn' or 'en'")
+    if lang not in ("kn", "en", "mix"):
+        raise HTTPException(400, "lang must be 'kn', 'en', or 'mix'")
     mock_call = {
         "call_id":     "debug-00000000",
         "purpose":     purpose,
