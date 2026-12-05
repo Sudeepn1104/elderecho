@@ -13,7 +13,7 @@ Every page also runs with no backend: add `?mock=1` to the URL (`?mock=0` turns 
 
 ## 1. Calls (`backend/calls.py`, done)
 
-Every call ElderEcho places to a person is a HeyKoala web call. That person's page polls, rings, joins with the LiveKit token and reports back.
+Every call ElderEcho places to a person is a HeyKoala web call. That person's page polls, rings, joins with the HeyKoala browser SDK (`web/vendor/heykoala-client-0.2.0.js`, token only, **no LIVEKIT_URL needed**) and reports back.
 
 ```python
 call = await calls.create_call(who, purpose, context={...})
@@ -34,11 +34,13 @@ HTTP endpoints, used by the pages:
 
 | Endpoint | What it does |
 |---|---|
-| `GET /api/poll/{who}` | Returns `{"call": <newest ringing call or null>, "latest": <their newest call, any status>}`. A call has `id, who, purpose, status, token, livekit_url, room_name, context, decision, verdict`. |
+| `GET /api/poll/{who}` | Returns `{"call": <newest ringing call or null>, "latest": <their newest call, any status>}`. A call has `id, who, purpose, status, token, room_name, context, decision, verdict`. |
 | `POST /api/calls/{id}/joined` | The page picked up. Amma's page joins by itself, contacts tap Answer. |
 | `POST /api/calls/{id}/declined` | The contact tapped Decline. Escalation should move to the next person straight away. |
 | `POST /api/calls/{id}/ended` | The person hung up. |
 | `POST /api/calls/{id}/decision` | Body `{"decision": "call_ambulance" \| "coming" \| "handled"}`. These are the contact's fallback buttons: "Call ambulance", "I'm going", "She's fine". |
+| `POST /api/calls/{id}/transcript` | Body `{"id", "speaker": "agent" \| "user", "text"}`: one finished line of speech, sent by the page from the SDK. Same `id` again replaces the line. |
+| `GET /api/transcript` | The newest call's transcript: `{call_id, who, purpose, status, lines: [{id, speaker, text, at}]}`. The dashboard reads this directly. |
 | `POST /api/calls/{id}/verdict` | Body `{"level": "ok" \| "unclear" \| "emergency"}`. Amma's "I'm okay" button sends `ok`. |
 
 A ringing call nobody picks up turns `expired` after `RING_EXPIRE_SECONDS` (default 120). To stop a call that is ringing or in progress (for example when the incident is resolved), add an `ended` event. Amma's page then hangs up and clears the "are you okay?" screen.
@@ -69,8 +71,7 @@ HeyKoala has no "end call" endpoint, so `ended` is tracked only on our side.
   "last_summary": "summary of the last incident",
   "medicines": [ { "name": "BP tablet", "time": "08:00", "status": "taken | missed | pending" } ],
   "notes": [ { "at": 1733390000.5, "text": "Slept well" } ],
-  "contacts": [ { "id": "ravi", "name": "Ravi", "relation": "Son" }, { "id": "meena", "name": "Meena", "relation": "Neighbour" } ],
-  "transcript": [ { "speaker": "Amma", "text": "ಹೌದು, ತಗೊಂಡೆ", "en": "Yes, I took it" } ]
+  "contacts": [ { "id": "ravi", "name": "Ravi", "relation": "Son" }, { "id": "meena", "name": "Meena", "relation": "Neighbour" } ]
 }
 ```
 
@@ -80,7 +81,7 @@ What the dashboard does with these fields:
 - **`contacts`** come from `profile.json`, in escalation order. They decide the ladder boxes and the names on the contact pages.
 - **Incident:** keep returning the last incident after it is resolved, so the timeline stays on screen.
 - **Timeline rows:** `"simulated": true` gets a SIMULATED tag (use it for the ambulance row). `"uncertain": true` gets an UNCERTAIN tag.
-- **`transcript`** is optional. The "Live call" card appears only when it has lines. Fill it if the HeyKoala call events give us the transcript.
+- **Transcript** isn't part of `/api/state`: the dashboard reads `GET /api/transcript` from `calls.py`. For the English meaning of each Kannada line, translate with Bedrock and set `line["en"]` on the lines in `calls.get_call(id)["transcript"]`. The dashboard shows `en` under the Kannada once it's there.
 
 ## 3. Pendant endpoint for Sudeep (Step 9)
 
@@ -101,6 +102,24 @@ What the endpoint should do:
 - If an incident is already active, return 200 and do nothing.
 
 The pendant treats any 2xx as "delivered". It waits 10 s before it sends again.
+
+## 4. Note for Sudeep: `/voice/config` vs the HeyKoala integration guide
+
+Rahul checked `/voice/config` in `main.py` against the HeyKoala API Integration Guide (PDF) and HeyKoala's own `/providers` endpoints (5 Dec). His branch doesn't change `/voice/config`. What he found:
+
+**Already fine**
+- **Bedrock is supported.** `GET /providers/llm/bedrock/models` lists our model `global.anthropic.claude-haiku-4-5-20251001-v1:0`. The guide's examples only show GPT and Gemini, but Bedrock works, so the hackathon rule is met.
+- `saaras:v4` (STT), `bulbul:v4-flash` (TTS), the Kannada (`kn-IN`) language, and the voices `chaitra_kn_conversation` and `simran_en_conversation` all exist in HeyKoala's lists.
+
+**Please check**
+1. **`"model_type": "standard"` is missing.** The guide marks it as a fixed field of the webhook response. Add it.
+2. **The Sarvam TTS field names differ.** We send `"voice"` and `"language"`. The guide's Sarvam example uses `"speaker"` and `"target_language_code"`. On the first real call, check that the agent speaks in the Kannada voice. If it sounds wrong or defaults to English, switch to the guide's names.
+3. **Optional extras from the guide:**
+   - `"uninterruptible_greeting": true`, so Amma can't cut off "are you okay?" by accident.
+   - `vad_config`; the guide's default block works as is.
+   - `call_event_webhook`, which only gives room and participant join/leave events. The transcript comes from the browser SDK instead (see section 1).
+4. **`LIVEKIT_URL` isn't needed any more.** The pages use HeyKoala's browser SDK, which joins with the token alone. `/api/call/start` can stop returning `livekit_url`, and the README's setup step can drop it.
+5. **`/voice/config` should switch on the call's purpose.** HeyKoala posts back `metadata` = `{call_id, who, purpose}`, and `calls.get_call(metadata["call_id"])["context"]` has the incident message. A test call to Ravi currently gets Amma's Kannada greeting.
 
 ## Escalation rules (from the kit; fixed in Python)
 

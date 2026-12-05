@@ -4,7 +4,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ElderEcho Contact</title>
-  <script src="https://unpkg.com/livekit-client@2.5.5/dist/livekit-client.umd.min.js"></script>
   <script src="api.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -146,13 +145,21 @@
         await post(call, 'joined');
         answered = call.id;
         show('act');
-        if (call.token && call.livekit_url) {
+        if (call.token) {
           const c = call;
-          joinVoice(c.token, c.livekit_url, () => { post(c, 'ended').catch(() => {}); $('hangup').hidden = true; })
-            .then(() => { $('hangup').hidden = false; say('🔊 ElderEcho is telling you what happened'); })
-            .catch((e) => say('Voice: ' + e.message, true));
+          say('Connecting voice…');
+          joinVoice(c.token, {
+            callId: c.id,
+            onStatus: (s) => {
+              const t = { listening: '👂 ElderEcho is listening', thinking: '💭 ElderEcho is thinking…', speaking: '🔊 ElderEcho is telling you what happened' }[s];
+              if (t) say(t);
+            },
+            onEnd: () => { post(c, 'ended').catch(() => {}); $('hangup').hidden = true; say('Voice call ended. Use the buttons if you have not chosen yet.'); },
+          })
+            .then(() => { $('hangup').hidden = false; })
+            .catch((e) => say('Voice: ' + e.message + '. Use the buttons below.', true));
         } else if (!EE.MOCK) {
-          say('Voice not connected: the server has no ' + (call.token ? 'LIVEKIT_URL' : 'call token') + ' yet. Use the buttons below.', true);
+          say('Voice not connected: the server sent no call token. Use the buttons below.', true);
         }
       } catch (e) { say('Error: ' + e.message, true); }
       finally { lock(false); }
@@ -208,7 +215,7 @@
     async function poll() {
       try {
         const r = await api('/api/poll/' + encodeURIComponent(who));
-        if ($('msg').className === 'error') say('');
+        if ($('msg').textContent === 'Waiting for server…') say('');
         if (r.call) {
           const isNew = !call || call.id !== r.call.id;
           call = r.call;

@@ -1,6 +1,6 @@
 // ElderEcho shared web helpers.
 // - EE.api(path, opts): calls the FastAPI backend, or the in-browser mock when mock mode is on.
-// - EE.joinVoice(token, livekitUrl, onEnd): joins a HeyKoala/LiveKit room and plays the agent's audio.
+// - EE.joinVoice(token, {callId, onStatus, onEnd, onLine}): joins a HeyKoala call with the HeyKoala SDK and sends the transcript to the server.
 //
 // Mock mode: open any page with ?mock=1 (turn off with ?mock=0). The flag is stored in
 // localStorage, so home.html, contact.html and dashboard.html in tabs of the same browser
@@ -64,7 +64,7 @@
 
   function newCall(s, who, purpose, context = {}) {
     const id = 'call-' + uid();
-    s.calls[id] = { id, who, purpose, status: 'ringing', created_at: now(), token: null, livekit_url: null, room_name: null, context, decision: null, verdict: null, events: [] };
+    s.calls[id] = { id, who, purpose, status: 'ringing', created_at: now(), token: null, room_name: null, context, decision: null, verdict: null, events: [] };
     return s.calls[id];
   }
   function endCalls(s, who) {
@@ -142,7 +142,8 @@
       call.status = 'joined';
       if (active && call.who !== 'parent') { row(s, `${name} answered. ElderEcho explained what happened`); inc.step_at = now(); }
       if (call.purpose === 'checkin') s.transcript = [
-        { speaker: 'ElderEcho', text: 'ನಮಸ್ಕಾರ ಅಮ್ಮಾ, ರಾತ್ರಿ ಚೆನ್ನಾಗಿ ನಿದ್ದೆ ಆಯ್ತಾ?', en: 'Good morning Amma, did you sleep well?' },
+        { id: 'm1', speaker: 'agent', text: 'ನಮಸ್ಕಾರ ಅಮ್ಮಾ, ರಾತ್ರಿ ಚೆನ್ನಾಗಿ ನಿದ್ದೆ ಆಯ್ತಾ?', en: 'Good morning Amma, did you sleep well?', at: now() },
+        { id: 'm2', speaker: 'user', text: 'ಚೆನ್ನಾಗಿ ನಿದ್ದೆ ಆಯ್ತು.', en: 'I slept well.', at: now() },
       ];
     } else if (ev.type === 'declined') {
       call.status = 'declined';
@@ -193,6 +194,12 @@
       const mine = Object.values(s.calls).filter((c) => c.who === m[1]).sort((a, b) => a.created_at - b.created_at);
       const ringing = mine.filter((c) => c.status === 'ringing');
       out = { who: m[1], call: ringing.pop() || null, latest: mine.pop() || null };
+    } else if (method === 'POST' && (m = p.match(/^\/api\/calls\/([\w-]+)\/transcript$/))) {
+      s.transcript.push({ id: body.id, speaker: body.speaker, text: body.text, at: now() });
+      out = { ok: true };
+    } else if (method === 'GET' && p === '/api/transcript') {
+      const live = Object.values(s.calls).filter((c) => c.status === 'joined').pop();
+      out = { call_id: live ? live.id : null, who: live ? live.who : null, purpose: live ? live.purpose : null, status: live ? live.status : null, lines: s.transcript };
     } else if (method === 'POST' && (m = p.match(/^\/api\/calls\/([\w-]+)\/(joined|declined|ended|decision|verdict)$/))) {
       const call = s.calls[m[1]];
       if (!call) throw new Error('Unknown call');
@@ -229,24 +236,43 @@
   }
 
   // ---------------------------------------------------------------- voice
-  let room = null;
-  async function joinVoice(token, livekitUrl, onEnd) {
-    if (!window.LivekitClient) throw new Error('LiveKit client not loaded');
-    if (!token || !livekitUrl) throw new Error('No voice token or LIVEKIT_URL from the server');
-    const { Room, RoomEvent, Track } = window.LivekitClient;
+  // HeyKoala browser SDK (@heykoalaai/client 0.2.0, copied into web/vendor). It joins with
+  // just the /webCall token; no LiveKit URL needed.
+  const SDK_URL = new URL('vendor/heykoala-client-0.2.0.js', document.currentScript.src).href;
+  let sdk = null;
+  let current = null; // { call: HeyKoalaCall, callId }
+
+  // joinVoice(token, { callId, onEnd, onStatus, onLine })
+  //   callId: our call id; finished transcript lines are sent to /api/calls/{callId}/transcript
+  //   onStatus(status): connecting | listening | thinking | speaking | ended
+  //   onLine({id, speaker, text, final}): every transcript update, for showing on the page
+  async function joinVoice(token, opts = {}) {
+    if (!token) throw new Error('No call token from the server');
+    sdk = sdk || (await import(SDK_URL));
     await leaveVoice();
-    const r = new Room({ adaptiveStream: true, dynacast: true });
-    room = r;
-    r.on(RoomEvent.TrackSubscribed, (track) => {
-      if (track.kind === Track.Kind.Audio) { const el = track.attach(); el.autoplay = true; document.body.appendChild(el); }
+    const call = new sdk.HeyKoalaCall();
+    const me = { call, callId: opts.callId || null };
+    current = me;
+    call.on('status', (s) => opts.onStatus && opts.onStatus(s));
+    call.on('transcript', (seg) => {
+      opts.onLine && opts.onLine(seg);
+      if (seg.final && me.callId && seg.text && seg.text.trim()) {
+        realApi(`/api/calls/${me.callId}/transcript`, { method: 'POST', body: { id: seg.id, speaker: seg.speaker, text: seg.text } })
+          .catch(() => {});
+      }
     });
-    r.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((el) => el.remove()));
-    r.on(RoomEvent.Disconnected, () => { if (room === r) room = null; onEnd && onEnd(); });
-    await r.connect(livekitUrl, token);
-    await r.localParticipant.setMicrophoneEnabled(true);
+    call.on('error', (e) => console.warn('HeyKoala call error', e.code, e.message));
+    call.on('ended', () => { if (current === me) current = null; opts.onEnd && opts.onEnd(); });
+    try {
+      await call.start({ token });
+    } catch (e) {
+      if (current === me) current = null;
+      if (e.code === 'microphone_failed') throw new Error('Microphone blocked. Allow microphone access for this page (lock icon in the address bar), then try again');
+      throw new Error((e.code ? e.code + ': ' : '') + e.message);
+    }
   }
-  async function leaveVoice() { if (room) { const r = room; room = null; await r.disconnect(); } }
-  const inVoice = () => !!room;
+  async function leaveVoice() { if (current) { const c = current; current = null; await c.call.end(); } }
+  const inVoice = () => !!current;
 
   // Accepts epoch seconds, epoch ms or an ISO string.
   function toDate(t) {

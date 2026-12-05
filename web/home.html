@@ -4,7 +4,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ElderEcho</title>
-  <script src="https://unpkg.com/livekit-client@2.5.5/dist/livekit-client.umd.min.js"></script>
   <script src="api.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -121,6 +120,18 @@
       try { new (window.AudioContext || window.webkitAudioContext)().resume(); } catch {}
     }
 
+    // What the agent is doing right now, from the HeyKoala SDK.
+    function showVoiceStatus(s) {
+      const text = {
+        connecting: 'Connecting…',
+        listening: '👂 ElderEcho is listening · ಕೇಳುತ್ತಿದೆ',
+        thinking: '💭 ElderEcho is thinking…',
+        speaking: '🗣️ ElderEcho is speaking · ಮಾತನಾಡುತ್ತಿದೆ',
+      }[s];
+      if (text) setStatus(text, 'live');
+      $('wave').classList.toggle('on', s === 'speaking' || s === 'listening' || s === 'thinking');
+    }
+
     const post = (call, event, body) => api(`/api/calls/${call.id}/${event}`, { method: 'POST', body }).catch(() => {});
 
     function callOver(call, msg) {
@@ -138,9 +149,13 @@
       setInCall(true);
       setStatus(call.purpose === 'emergency_check' ? 'ElderEcho is checking on you' : 'ElderEcho is calling', 'live');
       post(call, 'joined');
-      if (call.token && call.livekit_url) {
+      if (call.token) {
         try {
-          await joinVoice(call.token, call.livekit_url, () => { post(call, 'ended'); callOver(call); });
+          await joinVoice(call.token, {
+            callId: call.id,
+            onStatus: showVoiceStatus,
+            onEnd: () => { post(call, 'ended'); callOver(call); },
+          });
         } catch (e) {
           setStatus('Voice error: ' + e.message, 'error');
         }
@@ -150,11 +165,14 @@
     async function talk() {
       $('talk-btn').disabled = true;
       try {
-        const { token, livekit_url } = await api('/api/call/start', { method: 'POST' });
+        const { token } = await api('/api/call/start', { method: 'POST' });
         current = { id: null, purpose: 'talk' };
-        await joinVoice(token, livekit_url, () => { current = null; setInCall(false); setStatus('Call ended.'); });
         setInCall(true);
-        setStatus('ElderEcho is talking with you', 'live');
+        setStatus('Connecting…');
+        await joinVoice(token, {
+          onStatus: showVoiceStatus,
+          onEnd: () => { current = null; setInCall(false); setStatus('Call ended.'); },
+        });
       } catch (e) {
         current = null;
         setStatus('Error: ' + e.message, 'error');

@@ -2,7 +2,9 @@
 
 Every voice call ElderEcho places to a person (Amma, Ravi, Meena...) is a HeyKoala web call.
 The browser page of that person polls GET /api/poll/{who}, sees the ringing call, joins it
-with the LiveKit token and reports what happened through POST /api/calls/{id}/{event}.
+with the HeyKoala browser SDK (token only, no LiveKit URL needed), reports what happened
+through POST /api/calls/{id}/{event} and sends each finished line of speech to
+POST /api/calls/{id}/transcript (read back with GET /api/transcript).
 
 Wire it into main.py (before the static mount):
 
@@ -55,13 +57,27 @@ def _env(name: str) -> str:
 
 def _public(call: dict) -> dict:
     """What the pages see (no internal bookkeeping)."""
-    return {k: v for k, v in call.items() if k != "events"} | {"events": call["events"][-10:]}
+    return {k: v for k, v in call.items() if k not in ("events", "transcript")} | {"events": call["events"][-10:]}
+
+
+def latest_transcript() -> dict:
+    """Transcript of the newest call that has one, for the dashboard's "Live call" card.
+
+    Sudeep: include this in GET /api/state as "transcript" (and add "en" to each line once
+    Bedrock translates it). The dashboard also reads GET /api/transcript directly.
+    """
+    with_lines = [c for c in CALLS.values() if c["transcript"]]
+    if not with_lines:
+        return {"call_id": None, "who": None, "purpose": None, "status": None, "lines": []}
+    call = max(with_lines, key=lambda c: c["created_at"])
+    return {"call_id": call["id"], "who": call["who"], "purpose": call["purpose"],
+            "status": call["status"], "lines": call["transcript"][-30:]}
 
 
 async def create_call(who: str, purpose: str, context: Optional[dict] = None, name: Optional[str] = None) -> dict:
     """Create a HeyKoala web call for `who` and mark it ringing on their page."""
     api_key, base = _env("HEYKOALA_API_KEY"), _env("HEYKOALA_BASE_URL").rstrip("/")
-    public_base, livekit_url = _env("PUBLIC_BASE_URL").rstrip("/"), _env("LIVEKIT_URL")
+    public_base = _env("PUBLIC_BASE_URL").rstrip("/")
     if not (api_key and base and public_base):
         raise RuntimeError("HEYKOALA_API_KEY, HEYKOALA_BASE_URL and PUBLIC_BASE_URL must be set in .env")
 
@@ -71,6 +87,10 @@ async def create_call(who: str, purpose: str, context: Optional[dict] = None, na
         "participant_identity": who,
         "metadata": {"call_id": call_id, "who": who, "purpose": purpose},
         "webhook_url": f"{public_base}/voice/config",
+        # Noise filter, set exactly as the HeyKoala integration guide says.
+        "noise_cancellation": True,
+        "noise_cancellation_provider": "krisp_viva",
+        "noise_cancellation_level": 75,
     }
     logger.info("HeyKoala /webCall request: %s", payload)
     async with httpx.AsyncClient(timeout=30) as client:
@@ -85,13 +105,13 @@ async def create_call(who: str, purpose: str, context: Optional[dict] = None, na
         "purpose": purpose,  # checkin | emergency_check | family_alert | family_message | ambulance
         "status": "ringing",  # ringing -> joined -> ended, or ringing -> declined / expired
         "created_at": time.time(),
-        "token": data["token"],
+        "token": data["token"],  # pages join with the HeyKoala SDK using only this token
         "room_name": data["room_name"],
-        "livekit_url": livekit_url,
         "context": context or {},
         "decision": None,
         "verdict": None,
         "events": [],
+        "transcript": [],  # [{id, speaker: agent|user, text, at}] sent by the page during the call
     }
     CALLS[call_id] = call
     await _notify(call, {"type": "ringing", "at": call["created_at"]})
@@ -191,6 +211,33 @@ def _need(call_id: str) -> dict:
     if not call:
         raise HTTPException(404, "Unknown call")
     return call
+
+
+class TranscriptBody(BaseModel):
+    id: str
+    speaker: str  # "agent" or "user" (from the HeyKoala SDK)
+    text: str
+
+
+@router.post("/api/calls/{call_id}/transcript")
+async def transcript(call_id: str, body: TranscriptBody):
+    """A finished line of speech from the SDK on the page. Same id again = corrected line."""
+    call = _need(call_id)
+    line = {"id": body.id, "speaker": body.speaker, "text": body.text.strip()[:1000], "at": time.time()}
+    for i, old in enumerate(call["transcript"]):
+        if old["id"] == body.id:
+            call["transcript"][i] = line | {"at": old["at"]}
+            break
+    else:
+        call["transcript"].append(line)
+        call["transcript"] = call["transcript"][-200:]
+    logger.info("call %s transcript %s: %s", call_id, body.speaker, line["text"])
+    return {"ok": True}
+
+
+@router.get("/api/transcript")
+async def get_transcript():
+    return latest_transcript()
 
 
 @router.post("/api/calls/{call_id}/decision")

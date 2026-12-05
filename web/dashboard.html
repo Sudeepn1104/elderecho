@@ -98,6 +98,7 @@
     .tr { list-style: none; max-height: 320px; overflow: auto; }
     .tr li { padding: 8px 0; border-bottom: 1px solid var(--line); }
     .tr li:last-child { border: none; }
+    .tr .sp time { color: var(--muted); font-weight: 400; margin-left: 6px; text-transform: none; }
     .tr .sp { font-size: .8rem; font-weight: 700; color: var(--brand); text-transform: uppercase; letter-spacing: .4px; }
     .tr .kn { font-size: 1.15rem; }
     .tr .en { color: var(--muted); font-size: .95rem; }
@@ -160,7 +161,7 @@
           <ul class="rows" id="timeline"><li class="empty">No incident yet. Everything is calm.</li></ul>
         </section>
         <section class="card" id="transcript-card">
-          <h2>Live call · with English meaning</h2>
+          <h2 id="transcript-title">Live call · with English meaning</h2>
           <ul class="tr" id="transcript"></ul>
         </section>
       </div>
@@ -313,14 +314,32 @@
       ).join('');
     }
 
-    function renderTranscript(lines) {
-      const on = Array.isArray(lines) && lines.length > 0;
+    // Live call transcript, sent by Amma's / the contact's page through the HeyKoala SDK.
+    // "en" (English meaning) appears once the backend adds a Bedrock translation to each line.
+    let contactsCache = DEFAULT_CONTACTS;
+    function speakerName(sp, who) {
+      if (sp === 'agent') return 'ElderEcho';
+      if (sp === 'user') {
+        if (!who || who === 'parent') return 'Amma';
+        const c = contactsCache.find((x) => x.id === who);
+        return c ? c.name : who;
+      }
+      return sp || '';
+    }
+    function renderTranscript(t) {
+      const lines = (t && t.lines) || [];
+      const on = lines.length > 0;
       $('transcript-card').classList.toggle('on', on);
       if (!on) return;
+      const live = t.status === 'joined';
+      $('transcript-title').textContent = (live ? 'Live call' : 'Last call') + (t.who ? ' · ' + speakerName('user', t.who) : '') + ' · with English meaning';
       $('transcript').innerHTML = lines.slice(-20).map((l) =>
-        `<li><div class="sp">${esc(l.speaker || l.role || '')}</div><div class="kn">${esc(l.text)}</div>${l.en && l.en !== l.text ? `<div class="en">${esc(l.en)}</div>` : ''}</li>`
+        `<li><div class="sp">${esc(speakerName(l.speaker, t.who))} <time>${fmtTime(l.at)}</time></div><div class="kn">${esc(l.text)}</div>${l.en && l.en !== l.text ? `<div class="en">${esc(l.en)}</div>` : ''}</li>`
       ).join('');
       $('transcript').scrollTop = 1e6;
+    }
+    async function refreshTranscript() {
+      try { renderTranscript(await api('/api/transcript')); } catch {}
     }
 
     function tickClock() {
@@ -341,7 +360,8 @@
           .map((c) => ({ id: c.id || String(c.name).toLowerCase(), name: c.name, relation: c.relation || c.role || 'Contact' }));
         incident = s.incident || null;
         renderStatus(s, contacts); renderLadder(incident, contacts); renderTimeline(incident);
-        renderSummary(s); renderMeds(s.medicines || s.medicine_log); renderNotes(s.notes); renderTranscript(s.transcript);
+        contactsCache = contacts;
+        renderSummary(s); renderMeds(s.medicines || s.medicine_log); renderNotes(s.notes);
         tickClock();
         $('live').classList.remove('down'); $('live').lastElementChild.textContent = 'Live';
       } catch (e) {
@@ -350,6 +370,7 @@
     }
 
     (function loop() { refresh().finally(() => setTimeout(loop, REFRESH_MS)); })();
+    (function loopT() { refreshTranscript().finally(() => setTimeout(loopT, REFRESH_MS)); })();
   </script>
 </body>
 </html>
