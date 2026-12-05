@@ -2,5 +2,6 @@ fastapi
 uvicorn[standard]
 httpx
 python-dotenv
+tzdata
 pytest
 pytest-asyncio

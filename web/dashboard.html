@@ -269,15 +269,24 @@
         $('st-title').textContent = 'Emergency in progress';
         $('st-sub').textContent = inc ? stepText(inc.step, contacts, callName) : 'Alert raised';
       } else {
-        $('st-icon').textContent = '💚';
-        $('st-title').textContent = `${callName} is OK`;
-        const meds = s.medicines || [];
-        const taken = meds.filter((m) => m.status === 'taken').length;
-        const lastNote = (s.notes || []).slice(-1)[0];
-        $('st-sub').textContent = [
-          meds.length ? `Medicines: ${taken}/${meds.length} taken` : null,
-          lastNote ? `Last update ${fmtTime(lastNote.at || lastNote.time)}` : null,
-        ].filter(Boolean).join(' · ') || 'No alerts today';
+        const lastInc = s.incident;
+        const wasAlert = lastInc && lastInc.resolved && lastInc.outcome && lastInc.outcome !== 'concern_noted';
+        if (wasAlert) {
+          $('st-icon').textContent = '✅';
+          $('st-title').textContent = 'Last alert handled';
+          const t = lastInc.ended_at ? fmtTime(lastInc.ended_at) : '';
+          $('st-sub').textContent = [t, lastInc.outcome].filter(Boolean).join(' · ');
+        } else {
+          $('st-icon').textContent = '💚';
+          $('st-title').textContent = `${callName} is OK`;
+          const meds = s.medicines || [];
+          const taken = meds.filter((m) => m.status === 'taken').length;
+          const lastNote = (s.notes || []).slice(-1)[0];
+          $('st-sub').textContent = [
+            meds.length ? `Medicines: ${taken}/${meds.length} taken` : null,
+            lastNote ? `Last update ${fmtTime(lastNote.at || lastNote.time)}` : null,
+          ].filter(Boolean).join(' · ') || 'No alerts today';
+        }
       }
       $('st-timer').hidden = !inc;
     }
@@ -307,6 +316,10 @@
     }
 
     function renderSummary(s) {
+      if (isActive(s.incident)) {
+        $('summary').innerHTML = '<span class="empty">The summary appears when this alert ends.</span>';
+        return;
+      }
       const text = (s.incident && s.incident.summary) || s.last_summary;
       $('summary').innerHTML = text ? esc(text) : '<span class="empty">A summary appears here after every alert.</span>';
     }

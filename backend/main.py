@@ -6,6 +6,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import httpx
 from dotenv import load_dotenv
@@ -54,6 +55,16 @@ def _save_profile():
 
 def _now():
     return datetime.now(timezone.utc).isoformat()
+
+_IST = ZoneInfo("Asia/Kolkata")
+
+def _fmt_ist(iso_str: str) -> str:
+    """Convert a UTC ISO string to India time like '5:52 PM'."""
+    try:
+        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+        return dt.astimezone(_IST).strftime("%I:%M %p").lstrip("0")
+    except Exception:
+        return iso_str
 
 
 # ── database ──────────────────────────────────────────────────────────────────
@@ -557,7 +568,7 @@ async def _hk_start_call(target, purpose, incident_id=None, attempt=1):
         if inc:
             context = {
                 "incident_id": incident_id,
-                "message": f"{inc['reason']} detected. Please respond.",
+                "message": f"{inc['reason']}. Please respond.",
             }
 
     # Expire any stale ringing calls for the same target so poll doesn't surface ghosts
@@ -676,19 +687,24 @@ async def _escalate(reason, source):
         _inc_step(inc, text, simulated)
 
     def resolve(outcome):
+        if inc.get("resolved"):   # guard: asyncio.gather can call this from two branches
+            return
         inc["resolved"]  = True
         inc["status"]    = "resolved"
         inc["outcome"]   = outcome
         inc["ended_at"]  = _now()
-        inc["summary"]   = (
-            f"[{inc['started_at']}] {inc['reason']} | "
-            + "; ".join(s["text"] for s in inc["steps"])
-            + f" | outcome: {outcome}"
+        # Human-readable summary: "5:52 PM: Fall detected. step → step → … Outcome: X."
+        steps_text = " → ".join(s["text"] for s in inc["steps"])
+        inc["summary"] = (
+            f"{_fmt_ist(inc['started_at'])}: {inc['reason']}. "
+            + steps_text
+            + f". Outcome: {outcome}."
         )
         step(f"Resolved: {outcome}")  # also persists via _inc_step
 
     cn = PROFILE.get("call_name", PROFILE["name"])
-    step(f"Fall detected (source={source})")
+    source_label = "demo trigger" if source == "fall" else "pendant" if source == "pendant" else source
+    step(f"Fall detected ({source_label})")
 
     # Build contact sequence from profile order; every contact gets 2 attempts
     CONTACT_SEQUENCE = [
