@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 HEYKOALA_BASE_URL = os.getenv("HEYKOALA_BASE_URL", "").rstrip("/")
 HEYKOALA_API_KEY = os.getenv("HEYKOALA_API_KEY", "")
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 
 app = FastAPI(title="ElderEcho")
 
@@ -67,6 +68,14 @@ async def voice_config(request: Request):
         "first_message": "Hello! Can you hear me?",
         "background_sound": False,
         "thinking_sound": False,
+        "llm_config": {
+            "provider": "openrouter",
+            "config": {
+                "model": "anthropic/claude-haiku-5.5",
+                "api_key": OPENROUTER_API_KEY,
+                "reasoning_effort": "low",
+            },
+        },
     }
     # --- FULL PRODUCTION CONFIG (restore when done testing) ---
     # return {
