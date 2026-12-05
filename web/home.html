@@ -165,10 +165,13 @@
       statusEl.className = cls || '';
     }
 
+    const SPEAKER_LABEL = { agent: 'ElderEcho', user: 'Amma' };
+
     function appendTranscript(speaker, text) {
+      const label = SPEAKER_LABEL[speaker] ?? speaker;
       const line = document.createElement('div');
       line.className = 'transcript-line';
-      line.textContent = `${speaker}: ${text}`;
+      line.textContent = `${label}: ${text}`;
       transcriptEl.appendChild(line);
       transcriptEl.scrollTop = transcriptEl.scrollHeight;
     }
@@ -203,6 +206,7 @@
         });
 
         call.on('transcript', (t) => {
+          console.log('transcript', t);
           if (t.final) appendTranscript(t.speaker, t.text);
         });
 

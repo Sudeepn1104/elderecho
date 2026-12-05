@@ -67,6 +67,12 @@ async def voice_config(request: Request):
         "first_message": "Hello! Can you hear me?",
         "background_sound": False,
         "thinking_sound": False,
+        "llm_config": {
+            "provider": "bedrock",
+            "config": {
+                "model": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+            },
+        },
     }
     # --- FULL PRODUCTION CONFIG (restore when done testing) ---
     # return {
