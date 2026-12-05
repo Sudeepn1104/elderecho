@@ -75,12 +75,6 @@ async def voice_config(request: Request):
             "provider": "sarvam",
             "config": {"model": "saaras:v3", "language": "kn-IN"},
         },
-        "llm_config": {
-            "provider": "bedrock",
-            "config": {
-                "model": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
-            },
-        },
         "tts_config": {
             "provider": "sarvam",
             "config": {
