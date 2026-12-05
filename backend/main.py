@@ -73,7 +73,7 @@ async def voice_config(request: Request):
         "thinking_sound": False,
         "stt_config": {
             "provider": "sarvam",
-            "config": {"model": "saarika:v2.5", "language": "kn-IN"},
+            "config": {"model": "saaras:v3", "language": "kn-IN"},
         },
         "llm_config": {
             "provider": "bedrock",
