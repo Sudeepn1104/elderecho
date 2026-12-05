@@ -72,6 +72,10 @@ async def voice_config(request: Request):
         "first_message": "ನಮಸ್ಕಾರ ಅಮ್ಮಾ, ಹೇಗಿದ್ದೀರಾ?",
         "background_sound": False,
         "thinking_sound": False,
+        "stt_config": {
+            "provider": "sarvam",
+            "config": {"model": "saarika:v2.5", "language": "kn-IN"},
+        },
         "llm_config": {
             "provider": "openrouter",
             "config": {
