@@ -171,11 +171,12 @@
   <script type="module">
     import { HeyKoalaCall } from "https://cdn.jsdelivr.net/npm/@heykoalaai/client/+esm";
 
-    let call           = null;
-    let currentCallId  = null;
-    let muted          = false;
-    let callName       = 'Elder';
-    let currentLang    = 'kn';
+    let call            = null;
+    let currentCallId   = null;
+    let muted           = false;
+    let callName        = 'Elder';
+    let currentLang     = 'kn';
+    const joiningCallIds = new Set(); // call IDs we have ever started joining
 
     const callBtn      = document.getElementById('call-btn');
     const controls     = document.getElementById('call-controls');
@@ -279,6 +280,8 @@
     }
 
     function attachCallHandlers(cid, purposeLabel) {
+      const attachedAt = Date.now();
+
       call.on('status', (s) => {
         const label = STATUS_LABEL[s] ?? s;
         setStatus(purposeLabel ? `${purposeLabel} · ${label}` : label, s === 'connecting' ? '' : s);
@@ -294,6 +297,11 @@
       });
 
       call.on('error', (e) => {
+        if (Date.now() - attachedAt < 5000) {
+          // Transient early error during WebRTC setup — keep showing Connecting…
+          console.warn('Suppressed early call error:', e.code, e.message);
+          return;
+        }
         setStatus(`Error ${e.code}: ${e.message}`, 'error');
         notifyEnded(cid);
         resetToIdle();
@@ -313,6 +321,10 @@
           throw new Error(err.detail || `HTTP ${res.status}`);
         }
         const { token, call_id } = await res.json();
+
+        // If the poll already grabbed this same call_id during the network wait, bail out.
+        if (joiningCallIds.has(call_id)) return;
+        joiningCallIds.add(call_id);
         currentCallId = call_id;
 
         call = new HeyKoalaCall();
@@ -342,7 +354,9 @@
 
     // ── auto-join polling ─────────────────────────────────────────────────────
     async function autoJoin(incoming) {
-      if (call) return; // already in a call
+      if (call) return;
+      if (joiningCallIds.has(incoming.call_id)) return; // manual start already grabbed this call
+      joiningCallIds.add(incoming.call_id);
       currentCallId = incoming.call_id;
       callBtn.disabled = true;
       clearTranscript();
