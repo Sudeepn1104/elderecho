@@ -24,7 +24,7 @@ Kannada voice companion for elderly parents, powered by HeyKoala + Sarvam + AWS 
 
 3. **Run** (from the project root):
    ```
-   uvicorn backend.main:app --reload --port 8000
+   uvicorn backend.main:app --reload --port 8000 --no-access-log
    ```
 
 4. Open **http://localhost:8000** in a browser and press **Start**.

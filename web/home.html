@@ -177,6 +177,13 @@
     let callName        = 'Elder';
     let currentLang     = 'kn';
     const joiningCallIds = new Set(); // call IDs we have ever started joining
+    const bc = (() => { try { return new BroadcastChannel('elderecho-call'); } catch { return null; } })();
+    if (bc) bc.onmessage = (ev) => {
+      if (ev.data.type === 'joined') {
+        joiningCallIds.add(ev.data.call_id);
+        if (!call) setStatus('Already in a call on another tab.');
+      }
+    };
 
     const callBtn      = document.getElementById('call-btn');
     const controls     = document.getElementById('call-controls');
@@ -266,8 +273,14 @@
     }
 
     // ── lifecycle ─────────────────────────────────────────────────────────────
-    function notifyJoined(cid)  { fetch(`/api/calls/${cid}/joined`, { method: 'POST' }).catch(() => {}); }
-    function notifyEnded(cid)   { fetch(`/api/calls/${cid}/ended`,  { method: 'POST' }).catch(() => {}); }
+    function notifyJoined(cid)  {
+      fetch(`/api/calls/${cid}/joined`, { method: 'POST' }).catch(() => {});
+      if (bc) bc.postMessage({ type: 'joined', call_id: cid });
+    }
+    function notifyEnded(cid)   {
+      fetch(`/api/calls/${cid}/ended`,  { method: 'POST' }).catch(() => {});
+      if (bc) bc.postMessage({ type: 'ended', call_id: cid });
+    }
 
     function resetToIdle() {
       callBtn.disabled = false;
@@ -297,7 +310,7 @@
       });
 
       call.on('error', (e) => {
-        if (Date.now() - attachedAt < 5000) {
+        if (Date.now() - attachedAt < 8000) {
           // Transient early error during WebRTC setup — keep showing Connecting…
           console.warn('Suppressed early call error:', e.code, e.message);
           return;

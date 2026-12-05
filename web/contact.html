@@ -237,7 +237,7 @@
     async function poll() {
       try {
         const r = await api('/api/poll/' + encodeURIComponent(who));
-        if ($('msg').textContent === 'Waiting for server…') say('');
+        if ($('msg').textContent === 'Reconnecting…') say('');
         if (r.call) {
           const isNew = !call || call.id !== r.call.id;
           call = r.call;
@@ -256,7 +256,7 @@
         }
         if (call) await loadState();
       } catch (e) {
-        say('Waiting for server…', true);
+        say('Reconnecting…');
       } finally {
         setTimeout(poll, 2000);
       }
