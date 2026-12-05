@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ElderEcho — Setup</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #f6f2ec; --card: #fff; --ink: #2a2118; --muted: #74675a;
+      --line: #ece4da; --brand: #c0570c; --ok: #1e7e46; --alert: #c62828;
+      --shadow: rgba(0,0,0,.06);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #14120f; --card: #1f1c18; --ink: #f3ede6; --muted: #a89c8f; --line: #332e28; --brand: #f08a3e; }
+    }
+    body { background: var(--bg); color: var(--ink); font-family: 'Segoe UI','Noto Sans Kannada',system-ui,sans-serif; }
+    .page { max-width: 760px; margin: 0 auto; padding: 20px 16px 60px; display: flex; flex-direction: column; gap: 20px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .logo { font-size: 1.4rem; font-weight: 700; color: var(--brand); }
+    .logo small { font-size: .85rem; color: var(--muted); font-weight: 500; margin-left: 8px; }
+    .dash-link { font-size: .85rem; color: var(--muted); text-decoration: none; }
+    .dash-link:hover { color: var(--brand); }
+
+    .card { background: var(--card); border-radius: 18px; padding: 22px 24px; box-shadow: 0 2px 10px var(--shadow); display: flex; flex-direction: column; gap: 16px; }
+    .card h2 { font-size: 1rem; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    @media (max-width: 540px) { .row { grid-template-columns: 1fr; } }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field.full { grid-column: 1 / -1; }
+    label { font-size: .82rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+    input[type="text"], input[type="number"], input[type="tel"], input[type="email"],
+    input[type="time"], select, textarea {
+      padding: 10px 12px; border: 2px solid var(--line); border-radius: 9px;
+      font-size: .97rem; background: var(--bg); color: var(--ink);
+      outline: none; transition: border-color .15s; font-family: inherit; width: 100%;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--brand); }
+    textarea { resize: vertical; min-height: 56px; }
+
+    .radio-group { display: flex; gap: 10px; flex-wrap: wrap; }
+    .radio-btn { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+    .radio-btn input[type="radio"] { accent-color: var(--brand); width: 16px; height: 16px; }
+    .radio-btn span { font-size: .95rem; }
+
+    /* Dynamic lists */
+    .dyn-list { display: flex; flex-direction: column; gap: 8px; }
+    .dyn-row { display: grid; gap: 8px; align-items: center; }
+    .dyn-row.med-row { grid-template-columns: 2fr 1fr 1fr auto; }
+    .dyn-row.contact-row { grid-template-columns: 2fr 1.4fr 1.6fr auto auto auto; }
+    @media (max-width: 600px) {
+      .dyn-row.med-row { grid-template-columns: 1fr 1fr; }
+      .dyn-row.med-row .rm-btn { grid-column: 1 / -1; }
+      .dyn-row.contact-row { grid-template-columns: 1fr 1fr; }
+      .dyn-row.contact-row .rm-btn, .dyn-row.contact-row .mv-btn { grid-column: 1 / -1; }
+    }
+    .dyn-row input, .dyn-row select { margin: 0; }
+
+    .icon-btn {
+      padding: 8px 10px; border-radius: 8px; border: 1.5px solid var(--line);
+      background: var(--bg); color: var(--ink); cursor: pointer; font-size: .85rem;
+      line-height: 1; white-space: nowrap; transition: border-color .15s;
+    }
+    .icon-btn:hover { border-color: var(--brand); color: var(--brand); }
+    .icon-btn.rm { border-color: transparent; }
+    .icon-btn.rm:hover { border-color: var(--alert); color: var(--alert); }
+    .add-btn {
+      align-self: flex-start; padding: 8px 14px; border-radius: 9px;
+      border: 2px dashed var(--line); background: none; color: var(--muted);
+      cursor: pointer; font-size: .9rem; transition: border-color .15s, color .15s;
+    }
+    .add-btn:hover { border-color: var(--brand); color: var(--brand); }
+
+    .checkin-tags { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .checkin-tag { display: flex; align-items: center; gap: 4px; background: var(--line); border-radius: 8px; padding: 4px 10px; font-size: .9rem; }
+    .checkin-tag button { background: none; border: none; cursor: pointer; color: var(--muted); font-size: .85rem; padding: 0 2px; }
+    .checkin-tag button:hover { color: var(--alert); }
+
+    .save-row { display: flex; align-items: center; gap: 14px; }
+    #save-btn {
+      padding: 14px 32px; background: var(--brand); color: #fff;
+      border: none; border-radius: 11px; font-size: 1rem; font-weight: 700;
+      cursor: pointer; transition: opacity .15s;
+    }
+    #save-btn:disabled { opacity: .5; cursor: not-allowed; }
+    #save-status { font-size: .95rem; color: var(--ok); min-height: 1.4em; }
+    #save-status.error { color: var(--alert); }
+    .hint { font-size: .82rem; color: var(--muted); margin-top: -8px; }
+  </style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div class="logo">ElderEcho <small>Setup</small></div>
+    <a href="/dashboard.html" class="dash-link">← Dashboard</a>
+  </header>
+
+  <!-- Elder -->
+  <div class="card">
+    <h2>About the elder</h2>
+    <div class="row">
+      <div class="field"><label>Full name</label><input type="text" id="name" placeholder="e.g. Shantha Rao" /></div>
+      <div class="field"><label>Call name <span style="font-weight:400;text-transform:none">(how to address)</span></label><input type="text" id="call_name" placeholder="e.g. Amma / Ajji / Appa" /></div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label>Gender</label>
+        <div class="radio-group">
+          <label class="radio-btn"><input type="radio" name="gender" value="female" checked /><span>Female</span></label>
+          <label class="radio-btn"><input type="radio" name="gender" value="male" /><span>Male</span></label>
+          <label class="radio-btn"><input type="radio" name="gender" value="other" /><span>Other</span></label>
+        </div>
+      </div>
+      <div class="field"><label>Age</label><input type="number" id="age" min="1" max="120" placeholder="72" /></div>
+    </div>
+    <div class="row">
+      <div class="field full"><label>Address</label><input type="text" id="address" placeholder="e.g. Kadri, Mangaluru" /></div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label>Preferred language</label>
+        <div class="radio-group">
+          <label class="radio-btn"><input type="radio" name="language" value="kn" /><span>ಕನ್ನಡ</span></label>
+          <label class="radio-btn"><input type="radio" name="language" value="en" /><span>English</span></label>
+          <label class="radio-btn"><input type="radio" name="language" value="mix" /><span>Mix of both</span></label>
+          <label class="radio-btn"><input type="radio" name="language" value="" checked /><span>Ask at first call</span></label>
+        </div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="field"><label>Medical conditions</label><input type="text" id="conditions" placeholder="hypertension, diabetes (comma-separated)" /></div>
+      <div class="field"><label>Allergies</label><input type="text" id="allergies" placeholder="penicillin (or leave blank)" /></div>
+    </div>
+    <div class="row">
+      <div class="field"><label>Doctor name</label><input type="text" id="doctor_name" placeholder="Dr. Ramesh Kumar" /></div>
+      <div class="field"><label>Doctor phone</label><input type="tel" id="doctor_phone" placeholder="+91XXXXXXXXXX" /></div>
+    </div>
+  </div>
+
+  <!-- Medicines -->
+  <div class="card">
+    <h2>Medicines</h2>
+    <p class="hint">Shared with the ambulance agent in an emergency.</p>
+    <div class="dyn-list" id="med-list"></div>
+    <button class="add-btn" onclick="addMed()">+ Add medicine</button>
+  </div>
+
+  <!-- Contacts -->
+  <div class="card">
+    <h2>Family contacts — in call order</h2>
+    <p class="hint">ElderEcho calls these in order (2 attempts each) before the ambulance. Use ↑↓ to reprioritise.</p>
+    <div class="dyn-list" id="contact-list"></div>
+    <button class="add-btn" onclick="addContact()">+ Add contact</button>
+    <div class="row" style="margin-top:4px">
+      <div class="field"><label>Ambulance number</label><input type="tel" id="amb_num" value="108" placeholder="108" /></div>
+    </div>
+  </div>
+
+  <!-- Check-in times -->
+  <div class="card">
+    <h2>Daily check-in times</h2>
+    <p class="hint">ElderEcho will call at these times each day (feature coming soon).</p>
+    <div class="checkin-tags" id="checkin-tags"></div>
+    <div style="display:flex;gap:8px;margin-top:4px;align-items:center">
+      <input type="time" id="new-checkin" style="width:auto" value="08:00" />
+      <button class="add-btn" style="margin:0" onclick="addCheckin()">+ Add time</button>
+    </div>
+  </div>
+
+  <!-- Save -->
+  <div class="save-row">
+    <button id="save-btn" onclick="save()">Save settings</button>
+    <div id="save-status"></div>
+  </div>
+</div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+  // ── medicine rows ─────────────────────────────────────────────────────────
+  let meds = [];
+
+  function renderMeds() {
+    const list = $('med-list');
+    if (!meds.length) { list.innerHTML = '<div style="color:var(--muted);font-size:.9rem">No medicines added.</div>'; return; }
+    list.innerHTML = meds.map((m, i) => `
+      <div class="dyn-row med-row">
+        <input type="text" placeholder="Medicine name" value="${esc(m.name)}" oninput="meds[${i}].name=this.value" />
+        <input type="text" placeholder="Dose (5mg)" value="${esc(m.dose)}" oninput="meds[${i}].dose=this.value" />
+        <input type="time" value="${esc(m.time)}" oninput="meds[${i}].time=this.value" />
+        <button class="icon-btn rm" onclick="removeMed(${i})" title="Remove">✕</button>
+      </div>
+    `).join('');
+  }
+
+  function addMed() { meds.push({name:'',dose:'',time:'08:00'}); renderMeds(); }
+  function removeMed(i) { meds.splice(i,1); renderMeds(); }
+
+  // ── contact rows ──────────────────────────────────────────────────────────
+  let contacts = [];
+  const RELATIONS = ['son','daughter','relative','neighbour','other'];
+
+  function renderContacts() {
+    const list = $('contact-list');
+    if (!contacts.length) { list.innerHTML = '<div style="color:var(--muted);font-size:.9rem">No contacts added.</div>'; return; }
+    list.innerHTML = contacts.map((c, i) => `
+      <div class="dyn-row contact-row">
+        <input type="text" placeholder="Name" value="${esc(c.name)}" oninput="contacts[${i}].name=this.value" />
+        <select oninput="contacts[${i}].relation=this.value">
+          ${RELATIONS.map(r => `<option value="${r}"${c.relation===r?' selected':''}>${r.charAt(0).toUpperCase()+r.slice(1)}</option>`).join('')}
+        </select>
+        <input type="tel" placeholder="+91XXXXXXXXXX" value="${esc(c.phone)}" oninput="contacts[${i}].phone=this.value" />
+        <button class="icon-btn mv-btn" onclick="moveContact(${i},-1)" ${i===0?'disabled':''} title="Move up">↑</button>
+        <button class="icon-btn mv-btn" onclick="moveContact(${i},1)" ${i===contacts.length-1?'disabled':''} title="Move down">↓</button>
+        <button class="icon-btn rm" onclick="removeContact(${i})" title="Remove">✕</button>
+      </div>
+    `).join('');
+  }
+
+  function addContact() { contacts.push({id:'',name:'',relation:'son',phone:''}); renderContacts(); }
+  function removeContact(i) { contacts.splice(i,1); renderContacts(); }
+  function moveContact(i, dir) {
+    const j = i + dir;
+    if (j < 0 || j >= contacts.length) return;
+    [contacts[i], contacts[j]] = [contacts[j], contacts[i]];
+    renderContacts();
+  }
+
+  // ── check-in times ────────────────────────────────────────────────────────
+  let checkinTimes = [];
+
+  function renderCheckin() {
+    const el = $('checkin-tags');
+    el.innerHTML = checkinTimes.map((t,i) => `
+      <div class="checkin-tag">${esc(t)}<button onclick="removeCheckin(${i})" title="Remove">✕</button></div>
+    `).join('');
+  }
+
+  function addCheckin() {
+    const v = $('new-checkin').value;
+    if (!v || checkinTimes.includes(v)) return;
+    checkinTimes.push(v);
+    checkinTimes.sort();
+    renderCheckin();
+  }
+
+  function removeCheckin(i) { checkinTimes.splice(i,1); renderCheckin(); }
+
+  // ── load ──────────────────────────────────────────────────────────────────
+  async function load() {
+    try {
+      const p = await fetch('/api/profile').then(r => r.ok ? r.json() : null);
+      if (!p) return;
+      $('name').value        = p.name || '';
+      $('call_name').value   = p.call_name || '';
+      $('age').value         = p.age || '';
+      $('address').value     = p.address || '';
+      $('conditions').value  = (p.conditions || []).join(', ');
+      $('allergies').value   = (p.allergies  || []).join(', ');
+      $('doctor_name').value = p.doctor_name  || '';
+      $('doctor_phone').value= p.doctor_phone || '';
+      $('amb_num').value     = p.ambulance_number || '108';
+
+      const gv = p.gender || 'female';
+      document.querySelectorAll('input[name="gender"]').forEach(r => r.checked = r.value === gv);
+
+      const lv = p.language || '';
+      document.querySelectorAll('input[name="language"]').forEach(r => r.checked = r.value === lv);
+
+      meds = (p.medicines || []).map(m => ({name: m.name||'', dose: m.dose||'', time: m.time||''}));
+      renderMeds();
+
+      contacts = (p.contacts || [])
+        .filter(c => c.id !== 'ambulance')
+        .map(c => ({id: c.id||'', name: c.name||'', relation: c.relation||'son', phone: c.phone||''}));
+      renderContacts();
+
+      checkinTimes = p.checkin_times || [];
+      renderCheckin();
+    } catch {}
+  }
+
+  // ── save ──────────────────────────────────────────────────────────────────
+  async function save() {
+    const btn = $('save-btn');
+    const status = $('save-status');
+    btn.disabled = true;
+    status.textContent = 'Saving…';
+    status.className = '';
+
+    const payload = {
+      name:        $('name').value.trim(),
+      call_name:   $('call_name').value.trim(),
+      gender:      document.querySelector('input[name="gender"]:checked')?.value || 'female',
+      age:         parseInt($('age').value) || 0,
+      address:     $('address').value.trim(),
+      language:    document.querySelector('input[name="language"]:checked')?.value || '',
+      conditions:  $('conditions').value.split(',').map(s=>s.trim()).filter(Boolean),
+      allergies:   $('allergies').value.split(',').map(s=>s.trim()).filter(Boolean),
+      doctor_name:    $('doctor_name').value.trim(),
+      doctor_phone:   $('doctor_phone').value.trim(),
+      medicines:      meds.filter(m => m.name),
+      contacts:       contacts,
+      checkin_times:  checkinTimes,
+      ambulance_number: $('amb_num').value.trim() || '108',
+    };
+
+    try {
+      const r = await fetch('/api/profile', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify(payload),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        status.textContent = data.detail || 'Save failed.';
+        status.className = 'error';
+        return;
+      }
+      status.textContent = 'Saved ✓';
+      if (data.first_setup) {
+        setTimeout(() => { location.href = '/dashboard.html'; }, 800);
+      }
+    } catch (e) {
+      status.textContent = 'Server unreachable.';
+      status.className = 'error';
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // init
+  load();
+</script>
+</body>
+</html>
