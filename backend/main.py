@@ -88,6 +88,10 @@ async def voice_config(request: Request):
     }
 
 
+from backend import calls  # noqa: E402  (Step 4: ringing calls for the parent/contact pages)
+
+app.include_router(calls.router)
+
 app.mount(
     "/",
     StaticFiles(directory=Path(__file__).parent.parent / "web", html=True),
