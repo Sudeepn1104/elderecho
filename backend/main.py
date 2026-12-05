@@ -67,7 +67,6 @@ async def voice_config(request: Request):
         "first_message": "Hello! Can you hear me?",
         "background_sound": False,
         "thinking_sound": False,
-        "vad_config": {"activation_threshold": 0.65},
     }
     # --- FULL PRODUCTION CONFIG (restore when done testing) ---
     # return {
