@@ -1268,28 +1268,47 @@ async def tool_call_family_member(call_id: str, request: Request):
     _require_tool_auth(request)
     body       = await request.json()
     contact_id = body.get("contact_id", "").strip()
+    who        = body.get("who", "").strip()
     reason     = body.get("reason", "wants to chat")
 
-    if not contact_id:
-        return {"ok": False, "error": "missing param: contact_id"}
+    # Resolve contact: try contact_id first, then fuzzy 'who' field
+    contact = None
+    if contact_id:
+        contact = next((c for c in PROFILE["contacts"] if c["id"] == contact_id), None)
+    if not contact and who:
+        contact = _resolve_contact(who)
+    if not contact and contact_id:
+        contact = _resolve_contact(contact_id)
 
-    contact = next((c for c in PROFILE["contacts"] if c["id"] == contact_id), None)
     if not contact:
-        valid = [c["id"] for c in PROFILE["contacts"] if c["id"] != "ambulance"]
-        return {"ok": False, "error": f"unknown contact '{contact_id}'. Valid: {', '.join(valid)}"}
+        ref = contact_id or who or "(none)"
+        valid = [c["id"] for c in PROFILE["contacts"]]
+        return {"ok": False, "error": f"unknown contact '{ref}'. Valid: {', '.join(valid)}"}
 
-    cn   = PROFILE.get("call_name", PROFILE["name"])
-    name = contact["name"]
+    cn    = PROFILE.get("call_name", PROFILE["name"])
+    name  = contact["name"]
+    phone = contact.get("phone", "")
+    is_ambulance = contact.get("id") == "ambulance"
+
+    # Add calling step to active incident timeline
+    if _active_incident:
+        step_text = f"Calling {name} · {phone}" if phone else f"Calling {name}"
+        _inc_step(_active_incident, step_text, simulated=is_ambulance or not REAL_PHONE_CALLS)
+
+    if is_ambulance:
+        # Ambulance is always simulated — never a real HeyKoala/Twilio call
+        logger.info("call_family_member SIMULATED ambulance call=%s", call_id[:8])
+        return {"ok": True, "message": f"SIMULATED: Calling ambulance at {phone}. Dispatching to {PROFILE.get('address', 'your address')}."}
 
     async def _do():
         try:
-            await _hk_start_call(contact_id, "family_message")
+            await _hk_start_call(contact["id"], "family_message")
         except Exception as exc:
-            logger.error("family_message HeyKoala error for %s: %s", contact_id, exc)
+            logger.error("family_message HeyKoala error for %s: %s", contact["id"], exc)
         asyncio.create_task(_twilio_notify(contact, reason, friendly=True))
 
     asyncio.create_task(_do())
-    logger.info("call_family_member call=%s contact=%s reason=%s", call_id[:8], contact_id, reason)
+    logger.info("call_family_member call=%s contact=%s reason=%s", call_id[:8], contact["id"], reason)
     return {"ok": True, "message": f"Calling {name} now. Their phone will ring and they will get a message."}
 
 
