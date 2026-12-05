@@ -169,21 +169,35 @@
       statusEl.className = cls || '';
     }
 
-    const SPEAKER_LABEL = { agent: 'ElderEcho', user: 'Amma' };
     const liveLines = {};
 
-    function upsertLine(speaker, text, final) {
-      const label = SPEAKER_LABEL[speaker] ?? speaker;
-      if (!liveLines[speaker]) {
+    // Resolve the display label from whichever field the SDK uses.
+    // Raw value is preserved as the liveLines key so the same speaker
+    // keeps updating its own line regardless of what the field is called.
+    function resolveLabel(t) {
+      const raw = String(t.speaker ?? t.role ?? t.participant ?? '').toLowerCase();
+      if (!raw || raw === 'user') return 'Amma';
+      if (['agent', 'assistant', 'ai', 'bot'].some(v => raw.includes(v))) return 'ElderEcho';
+      return raw; // fallback: show raw value so it's visible in the UI
+    }
+
+    function speakerKey(t) {
+      return String(t.speaker ?? t.role ?? t.participant ?? 'unknown');
+    }
+
+    function upsertLine(t, final) {
+      const label = resolveLabel(t);
+      const key = speakerKey(t);
+      if (!liveLines[key]) {
         const el = document.createElement('div');
         el.className = 'transcript-line live';
         transcriptEl.appendChild(el);
-        liveLines[speaker] = el;
+        liveLines[key] = el;
       }
-      liveLines[speaker].textContent = `${label}: ${text}`;
+      liveLines[key].textContent = `${label}: ${t.text}`;
       if (final) {
-        liveLines[speaker].classList.remove('live');
-        delete liveLines[speaker];
+        liveLines[key].classList.remove('live');
+        delete liveLines[key];
       }
       transcriptEl.scrollTop = transcriptEl.scrollHeight;
     }
@@ -219,8 +233,8 @@
         });
 
         call.on('transcript', (t) => {
-          console.log('transcript', t);
-          upsertLine(t.speaker, t.text, t.final);
+          console.log('transcript full event:', JSON.stringify(t));
+          upsertLine(t, t.final);
         });
 
         call.on('error', (e) => {
