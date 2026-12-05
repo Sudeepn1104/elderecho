@@ -27,16 +27,17 @@
     .logo { font-size: 1.6rem; font-weight: 700; color: var(--brand); margin-bottom: 6px; }
     .sub  { font-size: 1rem; color: var(--muted); margin-bottom: 28px; }
     label { display: block; font-size: .85rem; font-weight: 600; color: var(--muted);
-            text-transform: uppercase; letter-spacing: .5px; margin-bottom: 6px; }
-    input[type="password"] {
-      width: 100%; padding: 13px 16px; border: 2px solid var(--line);
-      border-radius: 10px; font-size: 1.3rem; letter-spacing: .3em;
+            text-transform: uppercase; letter-spacing: .5px; margin-bottom: 6px; margin-top: 16px; }
+    label:first-of-type { margin-top: 0; }
+    input[type="email"], input[type="password"] {
+      width: 100%; padding: 12px 14px; border: 2px solid var(--line);
+      border-radius: 10px; font-size: 1rem;
       background: var(--bg); color: var(--ink);
       outline: none; transition: border-color .15s;
     }
-    input[type="password"]:focus { border-color: var(--brand); }
+    input:focus { border-color: var(--brand); }
     button {
-      width: 100%; margin-top: 16px; padding: 14px;
+      width: 100%; margin-top: 20px; padding: 14px;
       background: var(--brand); color: #fff;
       border: none; border-radius: 10px;
       font-size: 1rem; font-weight: 700; cursor: pointer;
@@ -49,20 +50,24 @@
 <body>
   <div class="box">
     <div class="logo">ElderEcho</div>
-    <div class="sub">Family dashboard — sign in with your PIN</div>
-    <label for="pin">PIN</label>
-    <input type="password" id="pin" inputmode="numeric" autocomplete="current-password"
-           placeholder="••••" autofocus />
+    <div class="sub">Family dashboard — sign in</div>
+    <label for="email">Email</label>
+    <input type="email" id="email" inputmode="email" autocomplete="email"
+           placeholder="family@example.com" autofocus />
+    <label for="password">Password</label>
+    <input type="password" id="password" autocomplete="current-password"
+           placeholder="••••••••" />
     <button id="btn" onclick="login()">Sign in</button>
     <div id="err"></div>
   </div>
 
   <script>
-    const pin = document.getElementById('pin');
-    const btn = document.getElementById('btn');
-    const err = document.getElementById('err');
+    const email    = document.getElementById('email');
+    const password = document.getElementById('password');
+    const btn      = document.getElementById('btn');
+    const err      = document.getElementById('err');
 
-    pin.addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
+    password.addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
 
     async function login() {
       err.textContent = '';
@@ -71,15 +76,15 @@
         const r = await fetch('/api/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pin: pin.value }),
+          body: JSON.stringify({ email: email.value.trim(), password: password.value }),
         });
         if (r.ok) {
           const dest = new URLSearchParams(location.search).get('next') || '/dashboard.html';
           location.href = dest;
         } else {
-          err.textContent = 'Wrong PIN. Try again.';
-          pin.value = '';
-          pin.focus();
+          err.textContent = 'Invalid email or password. Try again.';
+          password.value = '';
+          password.focus();
         }
       } catch (e) {
         err.textContent = 'Server unreachable. Try again.';

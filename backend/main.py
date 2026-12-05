@@ -41,7 +41,8 @@ USE_TWILIO         = REAL_PHONE_CALLS and bool(TWILIO_ACCOUNT_SID and TWILIO_AUT
 
 DEVICE_SECRET    = os.getenv("DEVICE_SECRET", "")
 LOGIN_REQUIRED   = os.getenv("LOGIN_REQUIRED", "true").lower() == "true"
-DASHBOARD_PIN    = os.getenv("DASHBOARD_PIN", "1234")
+FAMILY_EMAIL     = os.getenv("FAMILY_EMAIL",    "family@example.com")
+FAMILY_PASSWORD  = os.getenv("FAMILY_PASSWORD", "elderecho123")
 SESSION_SECRET   = os.getenv("SESSION_SECRET") or secrets.token_hex(32)
 
 # Startup warnings
@@ -57,7 +58,7 @@ elif REAL_PHONE_CALLS:
 else:
     logger.info("Real phone calls OFF (REAL_PHONE_CALLS=false) — set REAL_PHONE_CALLS=true + TWILIO_* to enable")
 if LOGIN_REQUIRED:
-    logger.info("Dashboard login ENABLED (PIN auth)")
+    logger.info("Dashboard login ENABLED (email/password, FAMILY_EMAIL=%s)", FAMILY_EMAIL)
 else:
     logger.warning("Dashboard login DISABLED (LOGIN_REQUIRED=false) — set LOGIN_REQUIRED=true in production")
 
@@ -1247,10 +1248,13 @@ async def tool_call_family_member(call_id: str, request: Request):
 
 @app.post("/api/login")
 async def api_login(request: Request):
-    body = await request.json()
-    pin  = str(body.get("pin", ""))
-    if not hmac.compare_digest(pin, str(DASHBOARD_PIN)):
-        raise HTTPException(401, "Wrong PIN")
+    body     = await request.json()
+    email    = str(body.get("email", "")).strip().lower()
+    password = str(body.get("password", ""))
+    if not hmac.compare_digest(email, FAMILY_EMAIL.lower()):
+        raise HTTPException(401, "Invalid email or password")
+    if not hmac.compare_digest(password, FAMILY_PASSWORD):
+        raise HTTPException(401, "Invalid email or password")
     response = JSONResponse({"ok": True})
     response.set_cookie(
         "ee_session", _make_session_token(),

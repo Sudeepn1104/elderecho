@@ -1,4 +1,4 @@
-"""Tests for the PIN login / logout system and dashboard auth middleware."""
+"""Tests for the email+password login / logout system and dashboard auth middleware."""
 import pytest
 from fastapi.testclient import TestClient
 
@@ -14,24 +14,39 @@ def reset_state():
 
 # ── /api/login ────────────────────────────────────────────────────────────────
 
-def test_login_correct_pin_returns_200_and_sets_cookie(client):
-    """Correct PIN → 200 ok=True with ee_session cookie set."""
-    resp = client.post("/api/login", json={"pin": main.DASHBOARD_PIN})
+def test_login_correct_credentials_returns_200_and_sets_cookie(client):
+    """Correct email+password → 200 ok=True with ee_session cookie set."""
+    resp = client.post("/api/login", json={"email": main.FAMILY_EMAIL, "password": main.FAMILY_PASSWORD})
     assert resp.status_code == 200
     assert resp.json()["ok"] is True
     assert "ee_session" in resp.cookies
 
 
-def test_login_wrong_pin_returns_401(client):
-    """Wrong PIN → 401."""
-    resp = client.post("/api/login", json={"pin": "wrong"})
+def test_login_wrong_password_returns_401(client):
+    """Wrong password → 401."""
+    resp = client.post("/api/login", json={"email": main.FAMILY_EMAIL, "password": "wrong"})
     assert resp.status_code == 401
 
 
-def test_login_empty_pin_returns_401(client):
-    """Empty PIN → 401."""
-    resp = client.post("/api/login", json={"pin": ""})
+def test_login_wrong_email_returns_401(client):
+    """Wrong email → 401."""
+    resp = client.post("/api/login", json={"email": "other@example.com", "password": main.FAMILY_PASSWORD})
     assert resp.status_code == 401
+
+
+def test_login_empty_credentials_returns_401(client):
+    """Empty credentials → 401."""
+    resp = client.post("/api/login", json={"email": "", "password": ""})
+    assert resp.status_code == 401
+
+
+def test_login_case_insensitive_email(client):
+    """Email comparison is case-insensitive."""
+    resp = client.post("/api/login", json={
+        "email": main.FAMILY_EMAIL.upper(),
+        "password": main.FAMILY_PASSWORD,
+    })
+    assert resp.status_code == 200
 
 
 # ── /api/logout ───────────────────────────────────────────────────────────────
@@ -77,6 +92,14 @@ def test_middleware_allows_api_state_with_valid_session(monkeypatch):
     assert resp.status_code == 200
 
 
+def test_middleware_blocks_api_profile_without_session(monkeypatch):
+    """With LOGIN_REQUIRED=True, /api/profile → 401 without a session cookie."""
+    monkeypatch.setattr(main, "LOGIN_REQUIRED", True)
+    with TestClient(main.app) as c:
+        resp = c.get("/api/profile")
+    assert resp.status_code == 401
+
+
 def test_middleware_allows_api_poll_without_session(monkeypatch):
     """/api/poll is unprotected (used by contact.html which is a shared link)."""
     monkeypatch.setattr(main, "LOGIN_REQUIRED", True)
@@ -97,7 +120,7 @@ def test_middleware_allows_api_login_without_session(monkeypatch):
     """/api/login is always unprotected."""
     monkeypatch.setattr(main, "LOGIN_REQUIRED", True)
     with TestClient(main.app) as c:
-        resp = c.post("/api/login", json={"pin": main.DASHBOARD_PIN})
+        resp = c.post("/api/login", json={"email": main.FAMILY_EMAIL, "password": main.FAMILY_PASSWORD})
     assert resp.status_code == 200
 
 
@@ -115,7 +138,6 @@ def test_middleware_allows_api_calls_without_session(monkeypatch):
     fake_cid = "00000000-0000-0000-0000-000000000000"
     with TestClient(main.app) as c:
         resp = c.post(f"/api/calls/{fake_cid}/ended")
-    # 404 (call not found) is fine — the point is it's not a 401
     assert resp.status_code != 401
 
 
@@ -126,5 +148,4 @@ def test_contact_page_accessible_without_login(monkeypatch):
     monkeypatch.setattr(main, "LOGIN_REQUIRED", True)
     with TestClient(main.app, follow_redirects=False) as c:
         resp = c.get("/contact.html")
-    # Must NOT be a 302 redirect to login
     assert resp.status_code != 302, "contact.html must not redirect to login"

@@ -12,7 +12,8 @@ os.environ.setdefault("USE_SARVAM_TTS",     "false")
 os.environ.setdefault("REAL_PHONE_CALLS",   "false")
 os.environ.setdefault("DEVICE_SECRET",      "test-device-secret")
 os.environ.setdefault("LOGIN_REQUIRED",     "false")   # auth disabled in tests
-os.environ.setdefault("DASHBOARD_PIN",      "1234")
+os.environ.setdefault("FAMILY_EMAIL",       "test@example.com")
+os.environ.setdefault("FAMILY_PASSWORD",    "testpass123")
 
 import pytest
 from fastapi.testclient import TestClient
