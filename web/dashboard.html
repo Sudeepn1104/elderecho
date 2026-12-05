@@ -133,6 +133,7 @@
       <div class="right">
         <div class="live" id="live"><i></i><span>Live</span></div>
         <button id="theme" onclick="toggleTheme()" aria-label="Toggle light or dark mode">◐</button>
+        <button id="logout-btn" onclick="logout()" style="display:none;font-size:.85rem;padding:4px 10px;border-radius:8px;border:1px solid var(--line);background:none;color:var(--muted);cursor:pointer">Sign out</button>
       </div>
     </header>
 
@@ -212,6 +213,21 @@
     function toast(msg) {
       const t = $('toast'); t.textContent = msg; t.classList.add('on');
       clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('on'), 2200);
+    }
+
+    // Show sign-out button only when the server has auth enabled
+    async function checkAuth() {
+      try {
+        const r = await fetch('/api/state', { method: 'GET' });
+        if (r.status === 401) { location.href = '/login.html?next=' + encodeURIComponent(location.pathname); return; }
+        $('logout-btn').style.display = '';
+      } catch {}
+    }
+    checkAuth();
+
+    async function logout() {
+      await fetch('/api/logout', { method: 'POST' });
+      location.href = '/login.html';
     }
 
     async function act(path, msg) {

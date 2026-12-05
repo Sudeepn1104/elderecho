@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ElderEcho — Sign in</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #f6f2ec; --card: #fff; --ink: #2a2118; --muted: #74675a;
+      --line: #ece4da; --brand: #c0570c; --ok: #1e7e46; --alert: #c62828;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #14120f; --card: #1f1c18; --ink: #f3ede6; --muted: #a89c8f; --line: #332e28; --brand: #f08a3e; }
+    }
+    body {
+      background: var(--bg); color: var(--ink);
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      padding: 20px;
+    }
+    .box {
+      background: var(--card); border-radius: 20px;
+      padding: 40px 36px; width: 100%; max-width: 380px;
+      box-shadow: 0 4px 24px rgba(0,0,0,.08);
+    }
+    .logo { font-size: 1.6rem; font-weight: 700; color: var(--brand); margin-bottom: 6px; }
+    .sub  { font-size: 1rem; color: var(--muted); margin-bottom: 28px; }
+    label { display: block; font-size: .85rem; font-weight: 600; color: var(--muted);
+            text-transform: uppercase; letter-spacing: .5px; margin-bottom: 6px; }
+    input[type="password"] {
+      width: 100%; padding: 13px 16px; border: 2px solid var(--line);
+      border-radius: 10px; font-size: 1.3rem; letter-spacing: .3em;
+      background: var(--bg); color: var(--ink);
+      outline: none; transition: border-color .15s;
+    }
+    input[type="password"]:focus { border-color: var(--brand); }
+    button {
+      width: 100%; margin-top: 16px; padding: 14px;
+      background: var(--brand); color: #fff;
+      border: none; border-radius: 10px;
+      font-size: 1rem; font-weight: 700; cursor: pointer;
+      transition: opacity .15s;
+    }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    #err { margin-top: 12px; font-size: .95rem; color: var(--alert); min-height: 1.2em; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div class="logo">ElderEcho</div>
+    <div class="sub">Family dashboard — sign in with your PIN</div>
+    <label for="pin">PIN</label>
+    <input type="password" id="pin" inputmode="numeric" autocomplete="current-password"
+           placeholder="••••" autofocus />
+    <button id="btn" onclick="login()">Sign in</button>
+    <div id="err"></div>
+  </div>
+
+  <script>
+    const pin = document.getElementById('pin');
+    const btn = document.getElementById('btn');
+    const err = document.getElementById('err');
+
+    pin.addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
+
+    async function login() {
+      err.textContent = '';
+      btn.disabled = true;
+      try {
+        const r = await fetch('/api/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: pin.value }),
+        });
+        if (r.ok) {
+          const dest = new URLSearchParams(location.search).get('next') || '/dashboard.html';
+          location.href = dest;
+        } else {
+          err.textContent = 'Wrong PIN. Try again.';
+          pin.value = '';
+          pin.focus();
+        }
+      } catch (e) {
+        err.textContent = 'Server unreachable. Try again.';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>

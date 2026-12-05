@@ -165,6 +165,67 @@ _load_from_db()
 app = FastAPI(title="ElderEcho")
 
 
+# ── auth helpers ──────────────────────────────────────────────────────────────
+
+def _make_session_token() -> str:
+    return hmac.new(SESSION_SECRET.encode(), b"ee-authenticated", hashlib.sha256).hexdigest()
+
+
+def _verify_session(token: str) -> bool:
+    if not token:
+        return False
+    return hmac.compare_digest(token, _make_session_token())
+
+
+# Paths that require a session when LOGIN_REQUIRED=true.
+# Everything NOT listed here is accessible without auth (home.html, contact.html,
+# voice/tools callbacks, poll, calls, language toggle).
+_PROTECTED_PREFIXES = (
+    "/api/state",
+    "/api/checkin",
+    "/api/incident",
+    "/api/summary",
+    "/api/transcript",
+    "/api/demo",
+    "/api/debug",
+)
+_PROTECTED_HTML = {"/dashboard.html", "/dashboard"}
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    if not LOGIN_REQUIRED:
+        return await call_next(request)
+
+    path = request.url.path
+
+    # Always allow: login/logout, voice callbacks, tool callbacks, device endpoint,
+    # contact/home pages and their API calls, static assets
+    if (path in ("/api/login", "/api/logout", "/api/call/start")
+            or path.startswith("/voice/")
+            or path.startswith("/tools/")
+            or path.startswith("/api/poll/")
+            or path.startswith("/api/calls/")
+            or path.startswith("/api/device/")
+            or path.startswith("/api/language")):
+        return await call_next(request)
+
+    protected = (
+        path in _PROTECTED_HTML
+        or any(path.startswith(p) for p in _PROTECTED_PREFIXES)
+    )
+    if not protected:
+        return await call_next(request)
+
+    token = request.cookies.get("ee_session", "")
+    if _verify_session(token):
+        return await call_next(request)
+
+    if path.startswith("/api/"):
+        return JSONResponse({"error": "not_authenticated"}, status_code=401)
+    return RedirectResponse("/login.html", status_code=302)
+
+
 # ── helpers ───────────────────────────────────────────────────────────────────
 
 _LANG_RULES = (
@@ -1093,6 +1154,29 @@ async def tool_call_family_member(call_id: str, request: Request):
     return {"ok": True, "message": f"Calling {name} now. Their phone will ring and they will get a message."}
 
 
+# ── auth ──────────────────────────────────────────────────────────────────────
+
+@app.post("/api/login")
+async def api_login(request: Request):
+    body = await request.json()
+    pin  = str(body.get("pin", ""))
+    if not hmac.compare_digest(pin, str(DASHBOARD_PIN)):
+        raise HTTPException(401, "Wrong PIN")
+    response = JSONResponse({"ok": True})
+    response.set_cookie(
+        "ee_session", _make_session_token(),
+        httponly=True, samesite="lax", max_age=86400 * 30,
+    )
+    return response
+
+
+@app.post("/api/logout")
+async def api_logout():
+    response = JSONResponse({"ok": True})
+    response.delete_cookie("ee_session")
+    return response
+
+
 # ── language preference ────────────────────────────────────────────────────────
 
 @app.get("/api/language")
@@ -1298,7 +1382,7 @@ async def get_summary():
 
 @app.get("/api/state")
 async def get_state():
-    recent_calls = sorted(calls.values(), key=lambda c: c["created_at"], reverse=True)[:20]
+    recent_calls = sorted(calls.values(), key=lambda c: c.get("created_at", ""), reverse=True)[:20]
     safe_calls = [{k: v for k, v in c.items() if k not in ("token", "transcript")} for c in recent_calls]
 
     # Active or most recent incident for dashboard display
