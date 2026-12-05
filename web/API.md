@@ -111,15 +111,21 @@ Rahul checked `/voice/config` in `main.py` against the HeyKoala API Integration 
 - **Bedrock is supported.** `GET /providers/llm/bedrock/models` lists our model `global.anthropic.claude-haiku-4-5-20251001-v1:0`. The guide's examples only show GPT and Gemini, but Bedrock works, so the hackathon rule is met.
 - `saaras:v4` (STT), `bulbul:v4-flash` (TTS), the Kannada (`kn-IN`) language, and the voices `chaitra_kn_conversation` and `simran_en_conversation` all exist in HeyKoala's lists.
 
+**Fixed on Rahul's branch: the agent was silent**
+- With the old settings the HeyKoala agent joined the call and left after about 1 second, with no sound and no transcript. This was tested with real calls on 5 Dec.
+- Rahul's branch changes two blocks in `/voice/config` to the guide's format. The agent then speaks the Kannada greeting and its words arrive as transcript.
+  - STT: `{"model": "saaras:v3", "language": "kn-IN"}` (was `saaras:v4` + `"unknown"`)
+  - TTS: `"speaker": "chaitra_kn_conversation", "target_language_code": "kn-IN"` (was `"voice"` / `"language"`)
+- The tests didn't separate which of the two caused it, so keep both. `"model_type"` made no difference either way.
+- Side effect: STT is fixed to Kannada now, so English replies from Amma may be heard less well.
+
 **Please check**
-1. **`"model_type": "standard"` is missing.** The guide marks it as a fixed field of the webhook response. Add it.
-2. **The Sarvam TTS field names differ.** We send `"voice"` and `"language"`. The guide's Sarvam example uses `"speaker"` and `"target_language_code"`. On the first real call, check that the agent speaks in the Kannada voice. If it sounds wrong or defaults to English, switch to the guide's names.
-3. **Optional extras from the guide:**
+1. **Optional extras from the guide:**
    - `"uninterruptible_greeting": true`, so Amma can't cut off "are you okay?" by accident.
    - `vad_config`; the guide's default block works as is.
    - `call_event_webhook`, which only gives room and participant join/leave events. The transcript comes from the browser SDK instead (see section 1).
-4. **`LIVEKIT_URL` isn't needed any more.** The pages use HeyKoala's browser SDK, which joins with the token alone. `/api/call/start` can stop returning `livekit_url`, and the README's setup step can drop it.
-5. **`/voice/config` should switch on the call's purpose.** HeyKoala posts back `metadata` = `{call_id, who, purpose}`, and `calls.get_call(metadata["call_id"])["context"]` has the incident message. A test call to Ravi currently gets Amma's Kannada greeting.
+2. **`LIVEKIT_URL` isn't needed any more.** The pages use HeyKoala's browser SDK, which joins with the token alone. `/api/call/start` can stop returning `livekit_url`, and the README's setup step can drop it.
+3. **`/voice/config` should switch on the call's purpose.** HeyKoala posts back `metadata` = `{call_id, who, purpose}`, and `calls.get_call(metadata["call_id"])["context"]` has the incident message. A test call to Ravi currently gets Amma's Kannada greeting.
 
 ## Escalation rules (from the kit; fixed in Python)
 

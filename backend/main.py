@@ -66,9 +66,11 @@ async def voice_config(request: Request):
             "Short sentences, one question at a time."
         ),
         "first_message": "ನಮಸ್ಕಾರ ಅಮ್ಮಾ, ಹೇಗಿದ್ದೀರಾ?",
+        # Field names follow the HeyKoala integration guide. With saaras:v4 + "unknown"
+        # and voice/language below, the agent joined and left silently (tested 5 Dec).
         "stt_config": {
             "provider": "sarvam",
-            "config": {"model": "saaras:v4", "language": "unknown"},
+            "config": {"model": "saaras:v3", "language": "kn-IN"},
         },
         "llm_config": {
             "provider": "bedrock",
@@ -81,8 +83,8 @@ async def voice_config(request: Request):
             "provider": "sarvam",
             "config": {
                 "model": "bulbul:v4-flash",
-                "voice": "chaitra_kn_conversation",
-                "language": "kn-IN",
+                "speaker": "chaitra_kn_conversation",
+                "target_language_code": "kn-IN",
             },
         },
     }
