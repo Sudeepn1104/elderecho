@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import sqlite3
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,21 +36,91 @@ def _save_profile():
     with open(_PROFILE_PATH, "w", encoding="utf-8") as _f:
         json.dump(PROFILE, _f, indent=2, ensure_ascii=False)
 
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+# ── database ──────────────────────────────────────────────────────────────────
+_DB_PATH = Path(__file__).parent.parent / "data" / "elderecho.db"
+
+
+def _db_init() -> sqlite3.Connection:
+    _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS incidents "
+        "(id TEXT PRIMARY KEY, data TEXT NOT NULL)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS calls "
+        "(call_id TEXT PRIMARY KEY, data TEXT NOT NULL)"
+    )
+    conn.commit()
+    return conn
+
+
+_db: sqlite3.Connection = _db_init()
+
+
+def _persist_incident(inc: dict) -> None:
+    _db.execute(
+        "INSERT OR REPLACE INTO incidents (id, data) VALUES (?, ?)",
+        (inc["id"], json.dumps(inc)),
+    )
+    _db.commit()
+
+
+def _persist_call(call: dict) -> None:
+    safe = {k: v for k, v in call.items() if k != "token"}
+    _db.execute(
+        "INSERT OR REPLACE INTO calls (call_id, data) VALUES (?, ?)",
+        (call["call_id"], json.dumps(safe)),
+    )
+    _db.commit()
+
+
 # ── in-memory state ───────────────────────────────────────────────────────────
 calls: dict = {}     # call_id → record
 incidents: list = [] # chronological
 _active_incident = None
 _incident_running = False
 
+
+def _load_from_db() -> None:
+    """Restore incidents and calls from SQLite on startup."""
+    rows = _db.execute(
+        "SELECT data FROM incidents ORDER BY rowid"
+    ).fetchall()
+    for r in rows:
+        inc = json.loads(r[0])
+        # An incident still marked active means the server crashed mid-escalation.
+        if not inc.get("resolved"):
+            inc["status"]   = "interrupted"
+            inc["resolved"] = True
+            inc["ended_at"] = _now()
+            inc["outcome"]  = "server_restart"
+            _persist_incident(inc)
+        incidents.append(inc)
+
+    rows = _db.execute(
+        "SELECT data FROM calls ORDER BY rowid"
+    ).fetchall()
+    for r in rows:
+        c = json.loads(r[0])
+        # Calls that were in-flight are now dead; mark them ended.
+        if c.get("status") in ("ringing", "active"):
+            c["status"] = "ended"
+        calls[c["call_id"]] = c
+
+
+_load_from_db()
+
 # ── app ───────────────────────────────────────────────────────────────────────
 app = FastAPI(title="ElderEcho")
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
-
-def _now():
-    return datetime.now(timezone.utc).isoformat()
-
 
 def _base_config():
     """Working STT + LLM config reused for every call."""
@@ -73,11 +144,12 @@ def _base_config():
 
 
 def _inc_step(inc, text, simulated=False):
-    """Add a step to an incident from outside the _escalate closure."""
+    """Add a step to an incident and immediately persist it."""
     at = _now()
     inc["steps"].append({"time": at, "text": text})
     inc["timeline"].append({"at": at, "text": text, "simulated": simulated})
     logger.info("[%s] %s", inc["id"][:8], text)
+    _persist_incident(inc)
 
 
 def _tool(name, description, call_id, path, params):
@@ -359,6 +431,7 @@ async def _hk_start_call(target, purpose, incident_id=None, attempt=1):
     data = resp.json()
     record["token"]     = data["token"]
     record["room_name"] = data["room_name"]
+    _persist_call(record)
     logger.info("Call %s started: purpose=%s target=%s", call_id[:8], purpose, target)
     return record
 
@@ -415,10 +488,7 @@ async def _escalate(reason, source):
     _active_incident = inc
 
     def step(text, simulated=False):
-        at = _now()
-        inc["steps"].append({"time": at, "text": text})
-        inc["timeline"].append({"at": at, "text": text, "simulated": simulated})
-        logger.info("[%s] %s", incident_id[:8], text)
+        _inc_step(inc, text, simulated)
 
     def resolve(outcome):
         inc["resolved"]  = True
@@ -430,7 +500,7 @@ async def _escalate(reason, source):
             + "; ".join(s["text"] for s in inc["steps"])
             + f" | outcome: {outcome}"
         )
-        step(f"Resolved: {outcome}")
+        step(f"Resolved: {outcome}")  # also persists via _inc_step
 
     cn = PROFILE.get("call_name", PROFILE["name"])
     step(f"Fall detected (source={source})")
@@ -580,6 +650,7 @@ async def tool_report_status(call_id: str, request: Request):
     level  = body.get("level", "")
     reason = body.get("reason", "")
     calls[call_id]["verdict"] = level
+    _persist_call(calls[call_id])
     cn = PROFILE.get("call_name", PROFILE["name"])
     inc_id = calls[call_id].get("incident_id")
     inc = next((i for i in incidents if i["id"] == inc_id), None) if inc_id else None
@@ -601,6 +672,7 @@ async def tool_record_decision(call_id: str, request: Request):
     body     = await request.json()
     decision = body.get("decision", "")
     calls[call_id]["decision"] = decision
+    _persist_call(calls[call_id])
     logger.info("record_decision call=%s decision=%s", call_id[:8], decision)
     return {"ok": True}
 
@@ -636,6 +708,7 @@ async def tool_request_family_call(call_id: str, request: Request):
         first_name = family_contacts[0]["name"] if family_contacts else "family"
         _inc_step(inc, f"{cn} asked to call {first_name}")
     calls[call_id]["verdict"] = "family_requested"
+    _persist_call(calls[call_id])
     logger.info("request_family_call call=%s reason=%s", call_id[:8], reason)
     return {"ok": True}
 
@@ -690,6 +763,7 @@ async def call_joined(call_id: str):
     if call_id not in calls:
         raise HTTPException(404, "Call not found")
     calls[call_id]["status"] = "active"
+    _persist_call(calls[call_id])
     return {"ok": True}
 
 
@@ -698,6 +772,7 @@ async def call_ended(call_id: str):
     if call_id not in calls:
         raise HTTPException(404, "Call not found")
     calls[call_id]["status"] = "ended"
+    _persist_call(calls[call_id])
     return {"ok": True}
 
 
@@ -706,6 +781,7 @@ async def call_declined(call_id: str):
     if call_id not in calls:
         raise HTTPException(404, "Call not found")
     calls[call_id]["status"] = "declined"
+    _persist_call(calls[call_id])
     return {"ok": True}
 
 
@@ -715,6 +791,7 @@ async def call_decision(call_id: str, request: Request):
         raise HTTPException(404, "Call not found")
     body = await request.json()
     calls[call_id]["decision"] = body.get("decision")
+    _persist_call(calls[call_id])
     return {"ok": True}
 
 
@@ -776,6 +853,7 @@ async def incident_close():
         _active_incident["ended_at"] = at
         _active_incident["outcome"]  = "manually_closed"
         _active_incident["timeline"].append({"at": at, "text": "Manually closed by operator"})
+        _persist_incident(_active_incident)
         _active_incident = None
     _incident_running = False
     return {"ok": True}
