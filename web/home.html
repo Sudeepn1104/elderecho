@@ -86,14 +86,14 @@
     <div class="greet">ನಮಸ್ಕಾರ ಅಮ್ಮಾ 🙏<small>Hello Amma</small></div>
 
     <button id="talk-btn" class="big" onclick="talk()">📞 ಮಾತನಾಡಿ<small>Talk</small></button>
-    <button id="ok-btn" class="big" onclick="imOkay()">✅ ನಾನು ಚೆನ್ನಾಗಿದ್ದೀನಿ<small>I'm okay</small></button>
+    <button id="ok-btn" class="big" onclick="imOkay()" hidden>✅ ನಾನು ಚೆನ್ನಾಗಿದ್ದೀನಿ<small>I'm okay</small></button>
     <div class="wave" id="wave"><span></span><span></span><span></span><span></span><span></span></div>
     <button id="end-btn" onclick="endCall()">ಕರೆ ಮುಗಿಸಿ · End call</button>
     <div id="status"></div>
   </div>
 
   <div id="ask">
-    <div class="q" id="ask-q">ಅಮ್ಮಾ, ನೀವು ಚೆನ್ನಾಗಿದ್ದೀರಾ?<br>Amma, are you okay?</div>
+    <div class="q">ಅಮ್ಮಾ, ಏನೂ ತೊಂದರೆ ಇಲ್ವಾ?<br>Amma, are you okay?<br><small style="font-size:.55em;font-weight:500">ಸಹಾಯ ಬೇಕಾ? · Do you need help?</small></div>
     <button class="big" onclick="imOkay()">✅ ಹೌದು, ಚೆನ್ನಾಗಿದ್ದೀನಿ<small>Yes, I'm okay</small></button>
     <div class="note">ElderEcho is calling your family if you don't answer.</div>
   </div>
@@ -101,9 +101,8 @@
   <script>
     const { api, joinVoice, leaveVoice, inVoice } = EE;
     const POLL_MS = 2000;
-    const handled = new Set();   // call_ids already joined, so a poll never re-joins the same call
-    let unlocked = false;
-    let status = 'ok';
+    const handled = new Set();   // call ids already picked up, so a poll never re-joins the same call
+    let current = null;          // the call Amma is in right now
 
     const $ = (id) => document.getElementById(id);
     function setStatus(msg, cls) { $('status').textContent = msg; $('status').className = cls || ''; }
@@ -112,75 +111,83 @@
       $('talk-btn').disabled = on;
       $('end-btn').style.display = on ? 'block' : 'none';
       $('wave').classList.toggle('on', on);
+      // "I'm okay" only makes sense during a check (emergency or daily check-in).
+      $('ok-btn').hidden = !(on && current && current.purpose !== 'talk');
     }
 
     function unlock() {
-      unlocked = true;
       $('splash').classList.add('off');
       // Prime audio playback so the auto-joined call can be heard.
       try { new (window.AudioContext || window.webkitAudioContext)().resume(); } catch {}
     }
 
-    async function connect(token, livekit_url, label) {
-      setStatus('Connecting…');
-      await joinVoice(token, livekit_url, () => { setInCall(false); setStatus('Call ended.'); });
+    const post = (call, event, body) => api(`/api/calls/${call.id}/${event}`, { method: 'POST', body }).catch(() => {});
+
+    function callOver(call, msg) {
+      if (current && current.id === call.id) current = null;
+      $('ask').classList.remove('on');
+      setInCall(false);
+      setStatus(msg || 'Call ended.');
+    }
+
+    // A call ElderEcho placed to Amma (check-in or emergency check): join it by itself.
+    async function pickUp(call) {
+      handled.add(call.id);
+      current = call;
+      if (call.purpose === 'emergency_check') $('ask').classList.add('on');
       setInCall(true);
-      setStatus(label || 'ElderEcho is talking with you', 'live');
+      setStatus(call.purpose === 'emergency_check' ? 'ElderEcho is checking on you' : 'ElderEcho is calling', 'live');
+      post(call, 'joined');
+      if (call.token && call.livekit_url) {
+        try {
+          await joinVoice(call.token, call.livekit_url, () => { post(call, 'ended'); callOver(call); });
+        } catch (e) {
+          setStatus('Voice error: ' + e.message, 'error');
+        }
+      }
     }
 
     async function talk() {
       $('talk-btn').disabled = true;
       try {
         const { token, livekit_url } = await api('/api/call/start', { method: 'POST' });
-        await connect(token, livekit_url);
+        current = { id: null, purpose: 'talk' };
+        await joinVoice(token, livekit_url, () => { current = null; setInCall(false); setStatus('Call ended.'); });
+        setInCall(true);
+        setStatus('ElderEcho is talking with you', 'live');
       } catch (e) {
+        current = null;
         setStatus('Error: ' + e.message, 'error');
         setInCall(false);
       }
     }
 
     async function endCall() {
+      const call = current;
       await leaveVoice();
-      setInCall(false);
-      setStatus('Call ended.');
+      if (call && call.id) { post(call, 'ended'); callOver(call); }
+      else { current = null; setInCall(false); setStatus('Call ended.'); }
     }
 
     async function imOkay() {
+      const call = current;
       $('ask').classList.remove('on');
-      try {
-        await api('/api/parent/ok', { method: 'POST' });
-        setStatus('ಧನ್ಯವಾದ ಅಮ್ಮಾ · Thank you, Amma', 'live');
-      } catch (e) {
-        setStatus('Error: ' + e.message, 'error');
-      }
-    }
-
-    async function onIncomingCall(c) {
-      if (handled.has(c.call_id)) return;
-      handled.add(c.call_id);
-
-      if (c.reason === 'emergency') {
-        if (c.say) $('ask-q').innerHTML = c.say.replace(/\? /, '?<br>');
-        $('ask').classList.add('on');
-      }
-      if (c.token && c.livekit_url) {
-        try {
-          await connect(c.token, c.livekit_url, c.reason === 'emergency' ? 'ElderEcho is checking on you' : 'Daily check-in');
-        } catch (e) { setStatus('Error: ' + e.message, 'error'); }
-      } else if (c.say && c.reason !== 'emergency') {
-        // Mock mode (no voice): show what ElderEcho would say.
-        setStatus('🔊 ' + c.say, 'live');
-      }
+      $('ok-btn').hidden = true;
+      if (!call || !call.id) return;
+      await post(call, 'verdict', { level: 'ok', reason: 'Amma pressed the I\'m okay button' });
+      setStatus('ಧನ್ಯವಾದ ಅಮ್ಮಾ · Thank you, Amma', 'live');
     }
 
     async function poll() {
       try {
         const r = await api('/api/poll/parent');
-        if (r.status) {
-          if (status === 'emergency' && r.status !== 'emergency') $('ask').classList.remove('on');
-          status = r.status;
+        if (r.call && !handled.has(r.call.id)) await pickUp(r.call);
+        // The backend ended or replaced the call we are in (e.g. incident resolved).
+        if (current && current.id && r.latest && r.latest.id === current.id && ['ended', 'expired', 'declined'].includes(r.latest.status)) {
+          await leaveVoice();
+          callOver(current);
         }
-        if (r.action === 'join_call') await onIncomingCall(r);
+        if ($('status').className === 'error' && !inVoice() && !current) setStatus('');
       } catch (e) {
         if (!inVoice()) setStatus('Waiting for server…', 'error');
       } finally {

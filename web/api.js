@@ -1,11 +1,11 @@
 // ElderEcho shared web helpers.
-// - api(path, opts): calls the FastAPI backend, or the in-browser mock when mock mode is on.
-// - joinVoice(token, livekitUrl): joins a HeyKoala/LiveKit room and plays the agent's audio.
+// - EE.api(path, opts): calls the FastAPI backend, or the in-browser mock when mock mode is on.
+// - EE.joinVoice(token, livekitUrl, onEnd): joins a HeyKoala/LiveKit room and plays the agent's audio.
 //
 // Mock mode: open any page with ?mock=1 (turn off with ?mock=0). The flag is stored in
-// localStorage, so home.html, contact.html and dashboard.html opened in tabs of the same
-// browser share one simulated state. The mock follows the same escalation rules as the
-// backend (see web/API.md), with short timers so the demo flow can be rehearsed.
+// localStorage, so home.html, contact.html and dashboard.html in tabs of the same browser
+// share one simulated backend. It follows the Build Kit's endpoints and escalation rules
+// (see web/API.md) with short timers, so the demo can be rehearsed without keys.
 
 (function () {
   const qs = new URLSearchParams(location.search);
@@ -26,226 +26,203 @@
     }
     const res = await fetch(path, init);
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    if (!res.ok) throw new Error((data && data.detail && (data.detail.msg || data.detail)) || `HTTP ${res.status}`);
     return data;
   }
 
   // ---------------------------------------------------------------- mock API
-  const CONTACTS = {
-    ravi: { name: 'Ravi', relation: 'Son' },
-    meena: { name: 'Meena', relation: 'Neighbour' },
-  };
-  // Mock timers (ms). The real backend decides its own timings.
-  const T = { ask: 15000, ring: 20000 };
+  const DEFAULT_CONTACTS = [
+    { id: 'ravi', name: 'Ravi', relation: 'Son' },
+    { id: 'meena', name: 'Meena', relation: 'Neighbour' },
+  ];
+  const T = { check: 15000, ring: 20000 }; // CHECK_SECONDS / RING_SECONDS in the mock
 
+  const now = () => Date.now() / 1000; // seconds, like Python time.time()
+  const uid = () => Math.random().toString(36).slice(2, 10);
+
+  function fresh() {
+    const d = new Date();
+    const at = (h, m) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m).getTime() / 1000;
+    return {
+      calls: {},
+      incident: null,
+      last_summary: null,
+      contacts: DEFAULT_CONTACTS,
+      medicines: [{ name: 'BP tablet', time: '08:00', status: 'taken', at: at(8, 12) }],
+      notes: [{ at: at(9, 31), text: 'Slept well. Wants to visit the temple on Sunday.' }],
+      transcript: [],
+    };
+  }
   function load() {
     const raw = store.get('ee_mock_state');
     if (raw) { try { return JSON.parse(raw); } catch {} }
-    const today = new Date();
-    const at = (h, m) => new Date(today.getFullYear(), today.getMonth(), today.getDate(), h, m).toISOString();
-    return {
-      status: 'ok',
-      parent: { name: 'Amma', last_checkin: at(9, 30), last_checkin_result: 'ok' },
-      incident: null,
-      last_summary: null,
-      pending_call: null,
-      ringing: {},
-      medicines: [
-        { name: 'BP tablet (Amlodipine)', time: '08:00', status: 'taken' },
-        { name: 'Diabetes (Metformin)', time: '13:00', status: 'missed' },
-        { name: 'Vitamin D', time: '20:00', status: 'pending' },
-      ],
-      log: [{ at: at(9, 30), label: 'Morning check-in: Amma said she slept well' }],
-    };
+    return fresh();
   }
   function save(s) { store.set('ee_mock_state', JSON.stringify(s)); }
-  const now = () => Date.now();
-  const iso = () => new Date().toISOString();
 
-  function push(s, label, extra = {}) {
-    s.incident.timeline.push({ at: iso(), label, ...extra });
+  function row(s, text, extra = {}) { s.incident.timeline.push({ at: now(), text, ...extra }); }
+
+  function newCall(s, who, purpose, context = {}) {
+    const id = 'call-' + uid();
+    s.calls[id] = { id, who, purpose, status: 'ringing', created_at: now(), token: null, livekit_url: null, room_name: null, context, decision: null, verdict: null, events: [] };
+    return s.calls[id];
+  }
+  function endCalls(s, who) {
+    Object.values(s.calls).forEach((c) => { if ((!who || c.who === who) && (c.status === 'ringing' || c.status === 'joined')) c.status = 'ended'; });
   }
 
-  function ring(s, who) {
-    s.ringing = { [who]: true };
-    s.incident.step = who === 'ravi' ? 'calling_son' : 'calling_neighbour';
-    s.incident.step_at = now();
-    const c = CONTACTS[who];
-    push(s, `Calling ${c.name} (${c.relation.toLowerCase()})`);
+  function step(s, name) { s.incident.step = name; s.incident.step_at = now(); }
+
+  function callContact(s, idx) {
+    const c = s.contacts[idx];
+    if (!c) return goAmbulance(s, 'no family member reached');
+    s.incident.contact_idx = idx;
+    step(s, 'contact:' + c.id);
+    const call = newCall(s, c.id, 'family_alert', { incident_id: s.incident.id, message: 'Amma may have fallen and is not answering.' });
+    s.incident.call_id = call.id;
+    row(s, `Calling ${c.name} (${c.relation.toLowerCase()})`);
   }
 
-  function ambulance(s, why) {
-    s.ringing = {};
-    s.incident.step = 'ambulance';
-    s.incident.step_at = now();
-    push(s, `Ambulance called: ${why}`, { simulated: true });
+  function goAmbulance(s, why) {
+    endCalls(s);
+    step(s, 'ambulance');
+    row(s, `Ambulance called: ${why}. ElderEcho read out Amma's name, age, address, conditions, medicine and allergies.`, { simulated: true });
+    resolve(s, 'Ambulance on the way (simulated)');
   }
 
   function resolve(s, how) {
     const inc = s.incident;
-    push(s, how);
-    inc.step = 'resolved';
-    inc.resolved_at = iso();
-    s.ringing = {};
-    s.pending_call = null;
-    s.status = 'ok';
-    const secs = Math.round((Date.parse(inc.resolved_at) - Date.parse(inc.started_at)) / 1000);
-    inc.summary = summarize(inc, secs);
+    if (!inc || inc.status === 'resolved') return;
+    if (inc.step !== 'ambulance') row(s, how);
+    endCalls(s);
+    inc.status = 'resolved';
+    inc.ended_at = now();
+    const secs = Math.round(inc.ended_at - inc.started_at);
+    const t = new Date(inc.started_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    inc.summary = `${t}: fall alert (${inc.reason}). What she said: ${inc.said || 'nothing clear (uncertain)'}. ` +
+      inc.timeline.slice(1).map((e) => e.text + (e.simulated ? ' [simulated]' : '')).join('. ') +
+      `. Total time ${Math.floor(secs / 60)}m ${secs % 60}s.`;
     s.last_summary = inc.summary;
-    s.log.push({ at: iso(), label: `Incident closed: ${how}` });
   }
 
-  function summarize(inc, secs) {
-    const t = new Date(inc.started_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-    const steps = inc.timeline.map(e => e.label).slice(1).join('; ');
-    return `Fall alert at ${t}. ${steps}. Total time: ${Math.floor(secs / 60)}m ${secs % 60}s.`;
-  }
-
-  // Advance the escalation ladder based on elapsed time (fixed rules, no AI).
+  // The escalation ladder: fixed rules on a timer, same order as the backend.
   function tick(s) {
     const inc = s.incident;
-    if (!inc || inc.step === 'resolved') return;
-    const el = now() - inc.step_at;
-    if (inc.step === 'asking_parent' && el > T.ask) {
+    if (!inc || inc.status !== 'active') return;
+    const el = (now() - inc.step_at) * 1000;
+    if (inc.step === 'emergency_check' && el > T.check) {
       if (!inc.asked_again) {
         inc.asked_again = true;
         inc.step_at = now();
-        push(s, 'No clear answer. Asking again, simpler: "Amma, are you okay? Say yes or no."');
-        s.pending_call = { call_id: inc.id + '-ask2', reason: 'emergency', say: 'ಅಮ್ಮಾ, ನೀವು ಚೆನ್ನಾಗಿದ್ದೀರಾ? Amma, are you okay?' };
+        row(s, 'No clear answer. Asking again, simpler: "ಅಮ್ಮಾ, ಸಹಾಯ ಬೇಕಾ?" (Amma, do you need help?)');
       } else {
-        push(s, 'Still no answer from Amma');
-        s.pending_call = null;
-        ring(s, 'ravi');
+        row(s, 'Still no clear answer from Amma');
+        endCalls(s, 'parent');
+        callContact(s, 0);
       }
-    } else if (inc.step === 'calling_son' && s.ringing.ravi && el > T.ring) {
-      push(s, 'Ravi did not answer');
-      ring(s, 'meena');
-    } else if (inc.step === 'calling_neighbour' && s.ringing.meena && el > T.ring) {
-      push(s, 'Meena did not answer');
-      ambulance(s, 'no family member reached');
+    } else if (inc.step.startsWith('contact:') && el > T.ring) {
+      const call = s.calls[inc.call_id];
+      if (call && call.status === 'ringing') {
+        row(s, `${s.contacts[inc.contact_idx].name} did not answer`);
+        call.status = 'expired';
+        callContact(s, inc.contact_idx + 1);
+      } else if (call && call.status === 'joined' && !call.decision && el > T.ring * 2) {
+        row(s, `${s.contacts[inc.contact_idx].name} gave no decision`);
+        goAmbulance(s, 'no decision from family');
+      }
     }
   }
 
-  function state(s) {
+  function onCallEvent(s, call, ev) {
     const inc = s.incident;
+    const active = inc && inc.status === 'active' && call.context.incident_id === inc.id;
+    const c = s.contacts.find((x) => x.id === call.who);
+    const name = c ? c.name : 'Amma';
+    if (ev.type === 'joined') {
+      call.status = 'joined';
+      if (active && call.who !== 'parent') { row(s, `${name} answered. ElderEcho explained what happened`); inc.step_at = now(); }
+      if (call.purpose === 'checkin') s.transcript = [
+        { speaker: 'ElderEcho', text: 'ನಮಸ್ಕಾರ ಅಮ್ಮಾ, ರಾತ್ರಿ ಚೆನ್ನಾಗಿ ನಿದ್ದೆ ಆಯ್ತಾ?', en: 'Good morning Amma, did you sleep well?' },
+      ];
+    } else if (ev.type === 'declined') {
+      call.status = 'declined';
+      if (active) { row(s, `${name} declined`); callContact(s, inc.contact_idx + 1); }
+    } else if (ev.type === 'ended') {
+      call.status = 'ended';
+    } else if (ev.type === 'decision') {
+      call.decision = ev.decision;
+      if (!active) return;
+      if (ev.decision === 'coming') { row(s, `${name} is going to Amma`); resolve(s, `${name} on the way`); }
+      else if (ev.decision === 'handled') { row(s, `${name} says Amma is fine`); resolve(s, 'Handled by family'); }
+      else if (ev.decision === 'call_ambulance') { row(s, `${name} asked for an ambulance`); goAmbulance(s, `requested by ${name}`); }
+    } else if (ev.type === 'verdict') {
+      call.verdict = ev.level;
+      if (active && call.who === 'parent') {
+        if (ev.level === 'ok') { inc.said = '"I\'m okay"'; row(s, 'Amma said she is okay'); resolve(s, 'Resolved: Amma is okay'); }
+        else if (ev.level === 'emergency') { inc.said = 'asked for help'; row(s, 'Amma asked for help'); endCalls(s, 'parent'); callContact(s, 0); }
+      } else if (call.purpose === 'checkin' && ev.level === 'ok') {
+        s.notes.push({ at: now(), text: 'Check-in: Amma says she is okay.' });
+      }
+    }
+    call.events.push(ev);
+  }
+
+  function state(s) {
     return {
-      status: s.status,
-      parent: s.parent,
-      incident: inc,
+      status: s.incident && s.incident.status === 'active' ? 'emergency' : 'ok',
+      incident: s.incident,
       last_summary: s.last_summary,
       medicines: s.medicines,
-      log: s.log,
-      ringing: Object.keys(s.ringing).filter(k => s.ringing[k]),
-      server_time: iso(),
+      notes: s.notes.slice(-5),
+      contacts: s.contacts,
+      transcript: s.transcript,
+      active_calls: Object.values(s.calls).filter((c) => c.status === 'ringing' || c.status === 'joined').map((c) => ({ id: c.id, who: c.who, purpose: c.purpose, status: c.status })),
     };
   }
 
   async function mockApi(path, opts = {}) {
-    await new Promise(r => setTimeout(r, 120));
-    const [p, q] = path.split('?');
-    const params = new URLSearchParams(q || '');
+    await new Promise((r) => setTimeout(r, 100));
+    const method = opts.method || 'GET';
+    const p = path.split('?')[0];
     const body = opts.body || {};
     const s = load();
     tick(s);
-    let out;
+    let out, m;
 
-    switch (`${opts.method || 'GET'} ${p}`) {
-      case 'GET /api/state':
-        out = state(s); break;
-
-      case 'GET /api/poll/parent': {
-        const pc = s.pending_call;
-        out = pc ? { action: 'join_call', ...pc, token: null, livekit_url: null } : { action: 'none' };
-        out.status = s.status;
-        break;
-      }
-
-      case 'POST /api/call/start':
-        throw new Error('Mock mode: no real voice call. Turn off with ?mock=0');
-
-      case 'POST /api/checkin/start':
-        s.pending_call = { call_id: 'chk-' + now(), reason: 'checkin', say: 'ನಮಸ್ಕಾರ ಅಮ್ಮಾ, ಹೇಗಿದ್ದೀರಾ? Hello Amma, how are you?' };
-        s.log.push({ at: iso(), label: 'Check-in call started' });
+    if (method === 'GET' && (m = p.match(/^\/api\/poll\/([\w-]+)$/))) {
+      const mine = Object.values(s.calls).filter((c) => c.who === m[1]).sort((a, b) => a.created_at - b.created_at);
+      const ringing = mine.filter((c) => c.status === 'ringing');
+      out = { who: m[1], call: ringing.pop() || null, latest: mine.pop() || null };
+    } else if (method === 'POST' && (m = p.match(/^\/api\/calls\/([\w-]+)\/(joined|declined|ended|decision|verdict)$/))) {
+      const call = s.calls[m[1]];
+      if (!call) throw new Error('Unknown call');
+      const ev = { type: m[2], at: now(), ...body, source: 'button' };
+      if (m[2] === 'verdict') ev.level = body.level;
+      onCallEvent(s, call, ev);
+      out = ev;
+    } else switch (`${method} ${p}`) {
+      case 'GET /api/state': out = state(s); break;
+      case 'POST /api/call/start': throw new Error('Mock mode has no real voice. Add ?mock=0 to the URL.');
+      case 'POST /api/checkin':
+        newCall(s, 'parent', 'checkin');
         out = { ok: true }; break;
-
-      case 'POST /api/parent/ok':
-        if (s.incident && s.incident.step !== 'resolved') {
-          resolve(s, 'Amma pressed "I\'m okay"');
-        } else {
-          s.pending_call = null;
-          s.parent.last_checkin = iso();
-          s.parent.last_checkin_result = 'ok';
-          s.log.push({ at: iso(), label: 'Amma pressed "I\'m okay"' });
-        }
-        out = { ok: true }; break;
-
-      case 'POST /api/simulate/fall': {
-        const id = 'inc-' + now();
-        s.status = 'emergency';
-        s.incident = { id, type: 'fall', step: 'asking_parent', started_at: iso(), step_at: now(), asked_again: false, timeline: [], summary: null };
-        push(s, 'Fall detected (pendant)');
-        push(s, 'ElderEcho asking: "Amma, are you okay?"');
-        s.pending_call = { call_id: id + '-ask1', reason: 'emergency', say: 'ಅಮ್ಮಾ, ನೀವು ಚೆನ್ನಾಗಿದ್ದೀರಾ? Amma, are you okay?' };
-        s.log.push({ at: iso(), label: 'Fall detected' });
+      case 'POST /api/incident/simulate_fall': {
+        if (s.incident && s.incident.status === 'active') { out = { ok: false, detail: 'incident already active' }; break; }
+        const id = 'inc-' + uid();
+        s.incident = { id, reason: 'fall', source: 'dashboard', status: 'active', step: 'emergency_check', step_at: now(), started_at: now(), ended_at: null, asked_again: false, contact_idx: -1, timeline: [], summary: null };
+        row(s, 'Fall detected');
+        newCall(s, 'parent', 'emergency_check', { incident_id: id });
+        row(s, 'ElderEcho calling Amma: "ಅಮ್ಮಾ, ಏನೂ ತೊಂದರೆ ಇಲ್ವಾ? ನಿಮ್ಮ ಹೆಸರು ಹೇಳಿ." (Amma, are you okay? Tell me your name.)');
         out = { ok: true, incident_id: id }; break;
       }
-
       case 'POST /api/incident/close':
-        if (s.incident && s.incident.step !== 'resolved') resolve(s, 'Closed from dashboard');
+        if (s.incident && s.incident.status === 'active') resolve(s, 'Closed from the dashboard');
         out = { ok: true }; break;
-
-      case 'GET /api/poll/contact': {
-        const who = params.get('who');
-        const inc = s.incident;
-        const active = inc && inc.step !== 'resolved';
-        out = {
-          who, contact: CONTACTS[who] || null,
-          ringing: !!s.ringing[who],
-          incident: active ? { id: inc.id, type: inc.type, step: inc.step, started_at: inc.started_at, message: 'Amma may have fallen and is not answering.', timeline: inc.timeline } : null,
-          last_summary: s.last_summary,
-        };
+      case 'GET /api/summary':
+        out = { summary: `💚 Amma had a calm day. She took her ${s.medicines.map((x) => x.name).join(', ')} and slept well.${s.last_summary ? ' One alert today; family responded and she is safe.' : ''}\n\nAsk her about: the temple visit on Sunday · what she cooked today · how her knee feels.` };
         break;
-      }
-
-      case 'POST /api/contact/respond': {
-        const { who, action } = body;
-        const c = CONTACTS[who] || { name: who };
-        const inc = s.incident;
-        if (!inc || inc.step === 'resolved') { out = { ok: false }; break; }
-        if (action === 'answer') {
-          s.ringing = {};
-          inc.step_at = now();
-          push(s, `${c.name} answered. ElderEcho read out the situation`);
-        } else if (action === 'decline') {
-          push(s, `${c.name} declined`);
-          if (who === 'ravi') ring(s, 'meena'); else ambulance(s, 'no family member reached');
-        } else if (action === 'ambulance') {
-          push(s, `${c.name} asked for an ambulance`);
-          ambulance(s, `requested by ${c.name}`);
-        } else if (action === 'going') {
-          s.ringing = {};
-          inc.step = 'help_on_way';
-          inc.step_at = now();
-          push(s, `${c.name} is going to Amma`);
-        } else if (action === 'fine') {
-          resolve(s, `${c.name} confirmed Amma is fine`);
-        }
-        out = { ok: true, token: null, livekit_url: null }; break;
-      }
-
-      case 'GET /api/summary/daily': {
-        const meds = s.medicines.map(m => `${m.name}: ${m.status}`).join(', ');
-        const incs = s.log.filter(l => /Fall/.test(l.label)).length;
-        out = { summary: `Amma had a calm day. Check-ins answered: ${s.log.filter(l => /check-in|okay/i.test(l.label)).length}. Medicines: ${meds}. Fall alerts today: ${incs}.${s.last_summary ? ' Last incident: ' + s.last_summary : ''}` };
-        break;
-      }
-
-      case 'POST /api/mock/reset':
-        store.set('ee_mock_state', '');
-        out = { ok: true }; break;
-
-      default:
-        throw new Error(`Mock: no handler for ${opts.method || 'GET'} ${p}`);
+      case 'POST /api/mock/reset': save(fresh()); return { ok: true };
+      default: throw new Error(`Mock: no handler for ${method} ${p}`);
     }
     save(s);
     return out;
@@ -255,42 +232,43 @@
   let room = null;
   async function joinVoice(token, livekitUrl, onEnd) {
     if (!window.LivekitClient) throw new Error('LiveKit client not loaded');
-    if (!token || !livekitUrl) throw new Error('No voice token / LIVEKIT_URL from server');
+    if (!token || !livekitUrl) throw new Error('No voice token or LIVEKIT_URL from the server');
     const { Room, RoomEvent, Track } = window.LivekitClient;
     await leaveVoice();
-    room = new Room({ adaptiveStream: true, dynacast: true });
-    room.on(RoomEvent.TrackSubscribed, (track) => {
-      if (track.kind === Track.Kind.Audio) {
-        const el = track.attach();
-        el.autoplay = true;
-        el.dataset.ee = '1';
-        document.body.appendChild(el);
-      }
+    const r = new Room({ adaptiveStream: true, dynacast: true });
+    room = r;
+    r.on(RoomEvent.TrackSubscribed, (track) => {
+      if (track.kind === Track.Kind.Audio) { const el = track.attach(); el.autoplay = true; document.body.appendChild(el); }
     });
-    room.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach(el => el.remove()));
-    room.on(RoomEvent.Disconnected, () => { room = null; onEnd && onEnd(); });
-    await room.connect(livekitUrl, token);
-    await room.localParticipant.setMicrophoneEnabled(true);
+    r.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((el) => el.remove()));
+    r.on(RoomEvent.Disconnected, () => { if (room === r) room = null; onEnd && onEnd(); });
+    await r.connect(livekitUrl, token);
+    await r.localParticipant.setMicrophoneEnabled(true);
   }
-  async function leaveVoice() {
-    if (room) { const r = room; room = null; await r.disconnect(); }
-  }
+  async function leaveVoice() { if (room) { const r = room; room = null; await r.disconnect(); } }
   const inVoice = () => !!room;
 
-  function fmtTime(isoStr) {
-    if (!isoStr) return '';
-    return new Date(isoStr).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  // Accepts epoch seconds, epoch ms or an ISO string.
+  function toDate(t) {
+    if (t === null || t === undefined || t === '') return null;
+    if (typeof t === 'number') return new Date(t < 1e12 ? t * 1000 : t);
+    const d = new Date(t);
+    return isNaN(d) ? null : d;
   }
+  function fmtTime(t) {
+    const d = toDate(t);
+    return d ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
+  }
+  const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
-  function mockBadge() {
+  document.addEventListener('DOMContentLoaded', () => {
     if (!MOCK) return;
     const b = document.createElement('div');
     b.textContent = 'MOCK MODE';
     b.title = 'Simulated backend. Add ?mock=0 to the URL to use the real server.';
     b.style.cssText = 'position:fixed;bottom:8px;left:8px;background:#6b4ce6;color:#fff;font:600 11px system-ui;padding:4px 8px;border-radius:6px;z-index:999;letter-spacing:.5px';
     document.body.appendChild(b);
-  }
-  document.addEventListener('DOMContentLoaded', mockBadge);
+  });
 
-  window.EE = { api: MOCK ? mockApi : realApi, MOCK, joinVoice, leaveVoice, inVoice, fmtTime, CONTACTS };
+  window.EE = { api: MOCK ? mockApi : realApi, MOCK, joinVoice, leaveVoice, inVoice, fmtTime, toDate, esc, DEFAULT_CONTACTS };
 })();

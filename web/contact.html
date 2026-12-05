@@ -71,17 +71,18 @@
       <div class="caller">ElderEcho · Amma</div>
       <div class="reason" id="ring-reason">Amma may have fallen and is not answering.</div>
       <div class="row">
-        <div><button class="round decline" onclick="respond('decline')" aria-label="Decline">✕</button><div class="round-label">Decline</div></div>
-        <div><button class="round accept" onclick="respond('answer')" aria-label="Answer">📞</button><div class="round-label">Answer</div></div>
+        <div><button class="round decline" onclick="decline()" aria-label="Decline">✕</button><div class="round-label">Decline</div></div>
+        <div><button class="round accept" onclick="answer()" aria-label="Answer">📞</button><div class="round-label">Answer</div></div>
       </div>
     </div>
 
     <div id="act">
       <div class="alert" id="act-alert">Amma may have fallen and is not answering.<small id="act-since"></small></div>
       <div class="tl" id="tl"></div>
-      <button class="btn b-amb" onclick="respond('ambulance')">🚑 Call ambulance<small>Simulated in this demo</small></button>
-      <button class="btn b-go" onclick="respond('going')">🏃 I'm going</button>
-      <button class="btn b-fine" onclick="respond('fine')">✅ She's fine</button>
+      <button class="btn b-amb" onclick="decide('call_ambulance')">🚑 Call ambulance<small>Simulated in this demo</small></button>
+      <button class="btn b-go" onclick="decide('coming')">🏃 I'm going</button>
+      <button class="btn b-fine" onclick="decide('handled')">✅ She's fine</button>
+      <button class="btn" id="hangup" onclick="hangup()" hidden style="background:#374151">Hang up voice</button>
     </div>
 
     <div id="done"><h2>✅ Incident closed</h2><div id="done-text"></div></div>
@@ -89,16 +90,21 @@
   </div>
 
   <script>
-    const { api, joinVoice, leaveVoice, fmtTime, CONTACTS } = EE;
+    const { api, joinVoice, leaveVoice, fmtTime, esc, DEFAULT_CONTACTS } = EE;
     const who = (new URLSearchParams(location.search).get('who') || 'ravi').toLowerCase();
-    const c = CONTACTS[who] || { name: who, relation: 'Contact' };
     const $ = (id) => document.getElementById(id);
-    document.title = `ElderEcho · ${c.name}`;
-    $('who').innerHTML = `Signed in as <b>${c.name}</b> (${c.relation})`;
+    let contact = DEFAULT_CONTACTS.find((c) => c.id === who) || { id: who, name: who, relation: 'Contact' };
 
-    let answeredIncident = null;   // incident id this contact has answered or acted on
-    let lastIncident = null;
+    let call = null;          // the call ringing or answered on this page
+    let answered = null;      // id of the call we answered
+    let incidentId = null;    // incident that call belongs to
     let ringtone = null;
+
+    function showWho() {
+      document.title = `ElderEcho · ${contact.name}`;
+      $('who').innerHTML = `Signed in as <b>${esc(contact.name)}</b> (${esc(contact.relation)})`;
+    }
+    showWho();
 
     function show(view) {
       $('idle').style.display = view === 'idle' ? 'block' : 'none';
@@ -107,8 +113,9 @@
       $('done').classList.toggle('on', view === 'done');
       if (view === 'ring') startTone(); else stopTone();
     }
+    function say(text, err) { $('msg').textContent = text || ''; $('msg').className = err ? 'error' : ''; }
 
-    // Simple two-tone ring with WebAudio (no file to load).
+    // Two-tone ring with WebAudio (no file to load).
     function startTone() {
       if (ringtone) return;
       try {
@@ -125,68 +132,98 @@
         ringtone = { ctx, id: setInterval(beep, 1800) };
       } catch {}
     }
-    function stopTone() {
-      if (!ringtone) return;
-      clearInterval(ringtone.id); ringtone.ctx.close(); ringtone = null;
-    }
+    function stopTone() { if (ringtone) { clearInterval(ringtone.id); ringtone.ctx.close(); ringtone = null; } }
 
-    function esc(s) { return String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch])); }
+    const post = (c, event, body) => api(`/api/calls/${c.id}/${event}`, { method: 'POST', body });
 
-    function renderTimeline(tl) {
-      $('tl').innerHTML = (tl || []).map((e) =>
-        `<div><time>${fmtTime(e.at)}</time><span>${esc(e.label)}${e.simulated ? '<span class="sim">SIMULATED</span>' : ''}</span></div>`
-      ).join('');
-      $('tl').scrollTop = 1e6;
-    }
+    function lock(on) { document.querySelectorAll('#act .btn, #ring button').forEach((b) => (b.disabled = on)); }
 
-    async function respond(action) {
-      $('msg').textContent = '';
-      document.querySelectorAll('#act .btn, #ring button').forEach((b) => (b.disabled = true));
+    async function answer() {
+      if (!call) return;
+      lock(true); say('');
       try {
-        const r = await api('/api/contact/respond', { method: 'POST', body: { who, action, incident_id: lastIncident && lastIncident.id } });
-        if (action !== 'decline') answeredIncident = lastIncident && lastIncident.id;
-        if (action === 'answer') {
-          show('act');
-          if (r.token && r.livekit_url) {
-            joinVoice(r.token, r.livekit_url).catch((e) => { $('msg').textContent = 'Voice: ' + e.message; $('msg').className = 'error'; });
-          }
-        } else if (action === 'decline') {
-          show('idle');
-          $('msg').textContent = 'Declined. ElderEcho is calling the next person.';
-        } else {
-          leaveVoice();
-          $('msg').textContent = { ambulance: '🚑 Ambulance requested (simulated).', going: '🏃 Family notified you are on the way.', fine: '✅ Marked as fine.' }[action];
+        await post(call, 'joined');
+        answered = call.id;
+        show('act');
+        if (call.token && call.livekit_url) {
+          const c = call;
+          joinVoice(c.token, c.livekit_url, () => { post(c, 'ended').catch(() => {}); $('hangup').hidden = true; })
+            .then(() => { $('hangup').hidden = false; say('🔊 ElderEcho is telling you what happened'); })
+            .catch((e) => say('Voice: ' + e.message, true));
         }
-      } catch (e) {
-        $('msg').textContent = 'Error: ' + e.message; $('msg').className = 'error';
-      } finally {
-        document.querySelectorAll('#act .btn, #ring button').forEach((b) => (b.disabled = false));
-      }
+      } catch (e) { say('Error: ' + e.message, true); }
+      finally { lock(false); }
+    }
+
+    async function decline() {
+      if (!call) return;
+      lock(true);
+      try { await post(call, 'declined'); show('idle'); say('Declined. ElderEcho is calling the next person.'); }
+      catch (e) { say('Error: ' + e.message, true); }
+      finally { lock(false); }
+    }
+
+    async function decide(decision) {
+      const c = call && call.id === answered ? call : null;
+      if (!c) return;
+      lock(true);
+      try {
+        await post(c, 'decision', { decision, reason: 'button on contact page' });
+        say({ call_ambulance: '🚑 Ambulance requested (simulated).', coming: '🏃 Family told you are on the way.', handled: '✅ Marked as handled.' }[decision]);
+      } catch (e) { say('Error: ' + e.message, true); }
+      finally { lock(false); }
+    }
+
+    async function hangup() {
+      await leaveVoice();
+      $('hangup').hidden = true;
+    }
+
+    // Timeline and summary come from the dashboard state (optional: page works without it).
+    async function loadState() {
+      try {
+        const s = await api('/api/state');
+        const c = (s.contacts || []).find((x) => x.id === who);
+        if (c && c.name !== contact.name) { contact = c; showWho(); }
+        const inc = s.incident;
+        if (inc && (!incidentId || inc.id === incidentId)) {
+          $('act-since').textContent = 'Since ' + fmtTime(inc.started_at);
+          $('tl').innerHTML = (inc.timeline || []).map((e) =>
+            `<div><time>${fmtTime(e.at || e.time)}</time><span>${esc(e.text || e.label)}${e.simulated ? '<span class="sim">SIMULATED</span>' : ''}</span></div>`
+          ).join('');
+          $('tl').scrollTop = 1e6;
+          if (answered && inc.status === 'resolved') {
+            $('done-text').textContent = inc.summary || s.last_summary || 'Amma is safe.';
+            show('done');
+            leaveVoice();
+          }
+        }
+      } catch {}
     }
 
     async function poll() {
       try {
-        const r = await api('/api/poll/contact?who=' + encodeURIComponent(who));
-        const inc = r.incident;
-        if ($('msg').className === 'error') { $('msg').textContent = ''; $('msg').className = ''; }
-        if (inc) {
-          lastIncident = inc;
-          if (inc.message) { $('ring-reason').textContent = inc.message; $('act-alert').firstChild.textContent = inc.message; }
-          $('act-since').textContent = 'Since ' + fmtTime(inc.started_at);
-          renderTimeline(inc.timeline);
-          if (r.ringing) show('ring');
-          else if (answeredIncident === inc.id) show('act');
-          else show('idle');
-        } else if (lastIncident && answeredIncident === lastIncident.id) {
-          // Incident we were part of just closed: show the event summary.
-          $('done-text').textContent = r.last_summary || 'Amma is safe.';
-          show('done');
-          leaveVoice();
-        } else {
+        const r = await api('/api/poll/' + encodeURIComponent(who));
+        if ($('msg').className === 'error') say('');
+        if (r.call) {
+          const isNew = !call || call.id !== r.call.id;
+          call = r.call;
+          incidentId = (call.context && call.context.incident_id) || incidentId;
+          if (isNew) {
+            const msg = (call.context && call.context.message) || (call.purpose === 'family_message' ? 'Amma would like to talk to you.' : 'Amma may need help.');
+            $('ring-reason').textContent = msg;
+            $('act-alert').firstChild.textContent = msg;
+          }
+          show('ring');
+        } else if (call && answered === call.id) {
+          if (r.latest && r.latest.id === call.id) call = r.latest;
+          if (!$('done').classList.contains('on')) show('act');
+        } else if (!$('done').classList.contains('on')) {
           show('idle');
         }
+        if (call) await loadState();
       } catch (e) {
-        $('msg').textContent = 'Waiting for server…'; $('msg').className = 'error';
+        say('Waiting for server…', true);
       } finally {
         setTimeout(poll, 2000);
       }
