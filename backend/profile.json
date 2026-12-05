@@ -33,7 +33,8 @@
     {
       "id": "ambulance",
       "name": "Ambulance",
-      "relation": "ambulance"
+      "relation": "ambulance",
+      "phone": "+919019949971"
     }
   ]
 }

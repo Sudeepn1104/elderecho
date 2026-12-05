@@ -722,6 +722,9 @@ async def _escalate(reason, source):
             step("Calling ambulance (SIMULATED)", simulated=True)
             try:
                 await _hk_start_call("ambulance", "ambulance", incident_id)
+                # Also call + SMS the ambulance contact's real phone
+                amb_contact = next((x for x in PROFILE["contacts"] if x["id"] == "ambulance"), {})
+                asyncio.create_task(_twilio_notify(amb_contact, reason))
             except Exception as e:
                 step(f"Ambulance call error: {e}")
 
