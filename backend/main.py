@@ -65,11 +65,13 @@ async def voice_config(request: Request):
         "system_prompt": "You are a friendly assistant. Reply briefly.",
         "model_type": "standard",
         "first_message": "Hello! Can you hear me?",
+        "background_sound": False,
+        "thinking_sound": False,
+        "vad_config": {"activation_threshold": 0.65},
         "llm_config": {
             "provider": "bedrock",
             "config": {
-                "model": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
-                "temperature": 0.3,
+                "model": "apac.anthropic.claude-3-5-sonnet-20241022-v2:0",
             },
         },
     }
@@ -90,8 +92,7 @@ async def voice_config(request: Request):
     #     "llm_config": {
     #         "provider": "bedrock",
     #         "config": {
-    #             "model": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
-    #             "temperature": 0.3,
+    #             "model": "apac.anthropic.claude-3-5-sonnet-20241022-v2:0",
     #         },
     #     },
     #     "tts_config": {
