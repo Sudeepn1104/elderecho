@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="kn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ElderEcho</title>
+  <script src="https://unpkg.com/livekit-client@2.5.5/dist/livekit-client.umd.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: #fdf6ee;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      color: #3b2f20;
+    }
+
+    .card {
+      background: #fff;
+      border-radius: 20px;
+      box-shadow: 0 4px 24px rgba(0,0,0,0.10);
+      padding: 48px 40px 40px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 28px;
+      width: min(360px, 90vw);
+    }
+
+    .title {
+      font-size: 2rem;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+      color: #c0570c;
+    }
+
+    .subtitle {
+      font-size: 0.95rem;
+      color: #7a6555;
+      text-align: center;
+      line-height: 1.5;
+    }
+
+    #call-btn {
+      width: 100%;
+      padding: 18px;
+      font-size: 1.25rem;
+      font-weight: 600;
+      background: #c0570c;
+      color: #fff;
+      border: none;
+      border-radius: 14px;
+      cursor: pointer;
+      transition: background 0.15s, transform 0.1s;
+    }
+    #call-btn:hover:not(:disabled) { background: #a04508; }
+    #call-btn:active:not(:disabled) { transform: scale(0.97); }
+    #call-btn:disabled { background: #d4a07a; cursor: not-allowed; }
+
+    #end-btn {
+      width: 100%;
+      padding: 14px;
+      font-size: 1rem;
+      font-weight: 600;
+      background: transparent;
+      color: #c0570c;
+      border: 2px solid #c0570c;
+      border-radius: 14px;
+      cursor: pointer;
+      transition: background 0.15s;
+      display: none;
+    }
+    #end-btn:hover { background: #fde8d8; }
+
+    #status {
+      font-size: 0.9rem;
+      text-align: center;
+      min-height: 1.4em;
+      color: #7a6555;
+    }
+    #status.error { color: #c0392b; }
+    #status.connected { color: #27ae60; font-weight: 600; }
+
+    .dot-anim::after {
+      content: '';
+      animation: dots 1.2s steps(3, end) infinite;
+    }
+    @keyframes dots {
+      0%   { content: ''; }
+      33%  { content: '.'; }
+      66%  { content: '..'; }
+      100% { content: '...'; }
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="title">ElderEcho</div>
+    <div class="subtitle">ಅಮ್ಮನೊಂದಿಗೆ ಮಾತನಾಡಿ<br><small>Talk with Amma</small></div>
+
+    <button id="call-btn" onclick="startCall()">📞 Start</button>
+    <button id="end-btn" onclick="endCall()">End Call</button>
+
+    <div id="status"></div>
+  </div>
+
+  <script>
+    const { Room, RoomEvent, Track } = LivekitClient;
+
+    let room = null;
+
+    function setStatus(msg, cls) {
+      const el = document.getElementById('status');
+      el.textContent = msg;
+      el.className = cls || '';
+    }
+
+    async function startCall() {
+      const callBtn = document.getElementById('call-btn');
+      const endBtn = document.getElementById('end-btn');
+
+      callBtn.disabled = true;
+      setStatus('Connecting…');
+
+      try {
+        const res = await fetch('/api/call/start', { method: 'POST' });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        const { token, livekit_url } = await res.json();
+
+        if (!livekit_url) throw new Error('LIVEKIT_URL not configured on server');
+
+        room = new Room({
+          adaptiveStream: true,
+          dynacast: true,
+        });
+
+        room.on(RoomEvent.TrackSubscribed, (track) => {
+          if (track.kind === Track.Kind.Audio) {
+            const el = track.attach();
+            el.autoplay = true;
+            document.body.appendChild(el);
+          }
+        });
+
+        room.on(RoomEvent.TrackUnsubscribed, (track) => {
+          track.detach().forEach(el => el.remove());
+        });
+
+        room.on(RoomEvent.Disconnected, () => {
+          setStatus('Call ended.');
+          callBtn.disabled = false;
+          endBtn.style.display = 'none';
+        });
+
+        await room.connect(livekit_url, token);
+        await room.localParticipant.setMicrophoneEnabled(true);
+
+        setStatus('Connected — talking with Amma', 'connected');
+        endBtn.style.display = 'block';
+
+      } catch (e) {
+        setStatus('Error: ' + e.message, 'error');
+        callBtn.disabled = false;
+        if (room) { room.disconnect(); room = null; }
+      }
+    }
+
+    async function endCall() {
+      if (room) {
+        await room.disconnect();
+        room = null;
+      }
+      document.getElementById('end-btn').style.display = 'none';
+      document.getElementById('call-btn').disabled = false;
+      setStatus('Call ended.');
+    }
+  </script>
+</body>
+</html>
