@@ -62,6 +62,25 @@ if LOGIN_REQUIRED:
 else:
     logger.warning("Dashboard login DISABLED (LOGIN_REQUIRED=false) — set LOGIN_REQUIRED=true in production")
 
+_DEFAULT_FAMILY_PASSWORD = "elderecho123"
+
+
+def _check_insecure_config() -> None:
+    """Log loud warnings for unsafe default settings. Called once at startup."""
+    if FAMILY_PASSWORD == _DEFAULT_FAMILY_PASSWORD:
+        logger.warning("=" * 60)
+        logger.warning("SECURITY: FAMILY_PASSWORD is set to the default '%s'", _DEFAULT_FAMILY_PASSWORD)
+        logger.warning("Change FAMILY_PASSWORD in .env before deploying!")
+        logger.warning("=" * 60)
+    if not os.getenv("SESSION_SECRET"):
+        logger.warning(
+            "SESSION_SECRET not set — a random key was generated. "
+            "All sessions will be invalidated on restart. Set SESSION_SECRET in .env."
+        )
+
+
+_check_insecure_config()
+
 # ── profile ───────────────────────────────────────────────────────────────────
 _PROFILE_PATH = Path(__file__).parent / "profile.json"
 
@@ -1447,10 +1466,10 @@ def _is_live_ringing(call: dict, max_age: int = 60) -> bool:
     if not call.get("token"):
         return False
     try:
-        # Strip timezone suffix for Python < 3.11 compatibility
-        ts = call["created_at"].split("+")[0].replace("Z", "")
-        created = datetime.fromisoformat(ts)
-        return (datetime.utcnow() - created).total_seconds() < max_age
+        created = datetime.fromisoformat(call["created_at"].replace("Z", "+00:00"))
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - created).total_seconds() < max_age
     except Exception:
         return False
 
