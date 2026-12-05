@@ -243,7 +243,7 @@
   let current = null; // { call: HeyKoalaCall, callId }
 
   // joinVoice(token, { callId, onEnd, onStatus, onLine })
-  //   callId: our call id; finished transcript lines are sent to /api/calls/{callId}/transcript
+  //   callId: our call id; transcript lines are sent to /api/calls/{callId}/transcript
   //   onStatus(status): connecting | listening | thinking | speaking | ended
   //   onLine({id, speaker, text, final}): every transcript update, for showing on the page
   async function joinVoice(token, opts = {}) {
@@ -254,15 +254,26 @@
     const me = { call, callId: opts.callId || null };
     current = me;
     call.on('status', (s) => opts.onStatus && opts.onStatus(s));
+    // HeyKoala labels the agent's lines "not final" even when they are complete (checked 5 Dec),
+    // so a line that is not final is sent once it stops changing for 800 ms, and again when
+    // the call ends. The server replaces a line with the same id, so resending is safe.
+    const pending = new Map(); // seg.id -> { seg, timer }
+    const send = (seg) => {
+      if (!me.callId || !seg.text || !seg.text.trim()) return;
+      realApi(`/api/calls/${me.callId}/transcript`, { method: 'POST', body: { id: seg.id, speaker: seg.speaker, text: seg.text } })
+        .catch(() => {});
+    };
+    const flush = () => { pending.forEach((p) => { clearTimeout(p.timer); send(p.seg); }); pending.clear(); };
+    me.flush = flush;
     call.on('transcript', (seg) => {
       opts.onLine && opts.onLine(seg);
-      if (seg.final && me.callId && seg.text && seg.text.trim()) {
-        realApi(`/api/calls/${me.callId}/transcript`, { method: 'POST', body: { id: seg.id, speaker: seg.speaker, text: seg.text } })
-          .catch(() => {});
-      }
+      const p = pending.get(seg.id);
+      if (p) clearTimeout(p.timer);
+      if (seg.final) { pending.delete(seg.id); send(seg); return; }
+      pending.set(seg.id, { seg, timer: setTimeout(() => { pending.delete(seg.id); send(seg); }, 800) });
     });
     call.on('error', (e) => console.warn('HeyKoala call error', e.code, e.message));
-    call.on('ended', () => { if (current === me) current = null; opts.onEnd && opts.onEnd(); });
+    call.on('ended', () => { flush(); if (current === me) current = null; opts.onEnd && opts.onEnd(); });
     try {
       await call.start({ token });
     } catch (e) {
@@ -271,7 +282,7 @@
       throw new Error((e.code ? e.code + ': ' : '') + e.message);
     }
   }
-  async function leaveVoice() { if (current) { const c = current; current = null; await c.call.end(); } }
+  async function leaveVoice() { if (current) { const c = current; current = null; c.flush && c.flush(); await c.call.end(); } }
   const inVoice = () => !!current;
 
   // Accepts epoch seconds, epoch ms or an ISO string.
