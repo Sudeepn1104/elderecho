@@ -25,6 +25,14 @@ OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 TOOL_SECRET        = os.getenv("TOOL_SECRET", "elderecho-secret-123")
 CHECK_SECONDS      = int(os.getenv("CHECK_SECONDS", "25"))
 RING_SECONDS       = int(os.getenv("RING_SECONDS", "30"))
+USE_SARVAM_TTS     = os.getenv("USE_SARVAM_TTS", "false").lower() == "true"
+
+# Startup warning — printed once at import time so it's visible in the console
+if not os.getenv("PUBLIC_BASE_URL", ""):
+    logger.warning("=" * 60)
+    logger.warning("PUBLIC_BASE_URL is not set — tool callbacks will fail!")
+    logger.warning("Set PUBLIC_BASE_URL in .env to your ngrok/tunnel URL.")
+    logger.warning("=" * 60)
 
 # ── profile ───────────────────────────────────────────────────────────────────
 with open(Path(__file__).parent / "profile.json", encoding="utf-8") as _f:
@@ -126,18 +134,20 @@ app = FastAPI(title="ElderEcho")
 _LANG_RULES = (
     "LANGUAGE RULES\n"
     "- Reply in exactly ONE language per turn: the language of the elder's LAST message.\n"
-    "- Kannada reply → Kannada script only, no Roman letters.\n"
+    "- Kannada reply → Kannada script only. Medicine names and proper nouns may stay in English.\n"
     "- English reply → English only, no Kannada.\n"
-    "- Short or unclear message → keep the current language.\n"
-    "- Never read tool or profile data aloud in English during a Kannada reply."
+    "- Short filler words (ok, hmm, haan, yes, no) keep the current language.\n"
+    "- Translate all profile data and tool results before speaking; "
+    "never say them verbatim in English during a Kannada reply.\n"
+    "- Never switch languages mid-sentence."
 )
 
 
 def _elder_config(lang: str) -> dict:
-    """STT + TTS + LLM config for elder-facing calls, keyed to language."""
+    """STT + LLM config for elder-facing calls, keyed to language.
+    TTS is added only when USE_SARVAM_TTS=true; default TTS avoids silence risk."""
     stt_lang = "kn-IN" if lang == "kn" else "en-IN"
-    tts_lang = "kn-IN" if lang == "kn" else "en-IN"
-    return {
+    cfg: dict = {
         "model_type": "standard",
         "background_sound": False,
         "thinking_sound": False,
@@ -145,10 +155,6 @@ def _elder_config(lang: str) -> dict:
             "provider": "sarvam",
             "config": {"model": "saarika:v2.5", "language": stt_lang},
         },
-        "tts_config": {
-            "provider": "sarvam",
-            "config": {"model": "bulbul:v3", "target_language_code": tts_lang, "speaker": "shubh"},
-        },
         "llm_config": {
             "provider": "openrouter",
             "config": {
@@ -159,11 +165,18 @@ def _elder_config(lang: str) -> dict:
             },
         },
     }
+    if USE_SARVAM_TTS:
+        tts_lang = "kn-IN" if lang == "kn" else "en-IN"
+        cfg["tts_config"] = {
+            "provider": "sarvam",
+            "config": {"model": "bulbul:v3", "target_language_code": tts_lang, "speaker": "shubh"},
+        }
+    return cfg
 
 
 def _family_config() -> dict:
-    """English-only STT + TTS + LLM config for family, neighbour, and ambulance calls."""
-    return {
+    """English-only STT + LLM config for family, neighbour, and ambulance calls."""
+    cfg: dict = {
         "model_type": "standard",
         "background_sound": False,
         "thinking_sound": False,
@@ -171,10 +184,6 @@ def _family_config() -> dict:
             "provider": "sarvam",
             "config": {"model": "saarika:v2.5", "language": "en-IN"},
         },
-        "tts_config": {
-            "provider": "sarvam",
-            "config": {"model": "bulbul:v3", "target_language_code": "en-IN", "speaker": "shubh"},
-        },
         "llm_config": {
             "provider": "openrouter",
             "config": {
@@ -185,13 +194,33 @@ def _family_config() -> dict:
             },
         },
     }
+    if USE_SARVAM_TTS:
+        cfg["tts_config"] = {
+            "provider": "sarvam",
+            "config": {"model": "bulbul:v3", "target_language_code": "en-IN", "speaker": "shubh"},
+        }
+    return cfg
+
+
+def _fmt_time(iso_str: str) -> str:
+    """Convert a UTC ISO string to local 12-hour time like '5:42 PM'."""
+    try:
+        ts = iso_str.split("+")[0].replace("Z", "")
+        dt = datetime.fromisoformat(ts).replace(tzinfo=timezone.utc)
+        local = dt.astimezone()
+        h = local.hour % 12 or 12
+        m = local.strftime("%M")
+        ampm = "AM" if local.hour < 12 else "PM"
+        return f"{h}:{m} {ampm}"
+    except Exception:
+        return iso_str or ""
 
 
 def _inc_step(inc, text, simulated=False):
     """Add a step to an incident and immediately persist it."""
     at = _now()
     inc["steps"].append({"time": at, "text": text})
-    inc["timeline"].append({"at": at, "text": text, "simulated": simulated})
+    inc["timeline"].append({"at": at, "text": text, "simulated": simulated, "label": _fmt_time(at)})
     logger.info("[%s] %s", inc["id"][:8], text)
     _persist_incident(inc)
 
@@ -470,6 +499,12 @@ async def _hk_start_call(target, purpose, incident_id=None, attempt=1):
                 "message": f"{inc['reason']} detected. Please respond.",
             }
 
+    # Expire any stale ringing calls for the same target so poll doesn't surface ghosts
+    for _c in list(calls.values()):
+        if _c["target"] == target and _c.get("status") == "ringing" and not _is_live_ringing(_c):
+            _c["status"] = "expired"
+            _persist_call(_c)
+
     record = {
         "call_id":     call_id,
         "id":          call_id,  # alias used by contact.html
@@ -725,12 +760,20 @@ async def api_checkin():
 @app.post("/voice/config")
 async def voice_config(request: Request):
     body = await request.json()
-    logger.info("voice/config: %s", body)
     call_id = (body.get("metadata") or {}).get("call_id")
     call = calls.get(call_id) if call_id else None
     if call is None:
-        call = {"call_id": call_id or "unknown", "purpose": "checkin"}
-    return _config_for_call(call)
+        logger.warning("voice/config: unknown call_id=%s, using fallback checkin config", call_id)
+        call = {"call_id": call_id or "unknown", "purpose": "checkin", "lang": "kn"}
+    try:
+        return _config_for_call(call)
+    except Exception as exc:
+        logger.error("voice/config: error building config for call_id=%s: %s", call_id, exc, exc_info=True)
+        # Return a minimal safe English config so the agent can speak
+        safe = _family_config()
+        safe["system_prompt"] = "You are ElderEcho. Say hello and ask if the person is okay. Speak English."
+        safe["first_message"] = "Hello, this is ElderEcho. Are you okay?"
+        return safe
 
 
 @app.post("/voice/events")
@@ -751,10 +794,14 @@ def _require_tool_auth(request: Request):
 async def tool_report_status(call_id: str, request: Request):
     _require_tool_auth(request)
     if call_id not in calls:
-        raise HTTPException(404, "Call not found")
+        return {"ok": False, "error": "call not found"}
     body   = await request.json()
     level  = body.get("level", "")
     reason = body.get("reason", "")
+    if not level:
+        return {"ok": False, "error": "missing param: level"}
+    if level not in ("ok", "concern", "emergency", "ambulance"):
+        return {"ok": False, "error": f"invalid level '{level}'; use ok, concern, emergency, or ambulance"}
     calls[call_id]["verdict"] = level
     _persist_call(calls[call_id])
     cn = PROFILE.get("call_name", PROFILE["name"])
@@ -774,9 +821,11 @@ async def tool_report_status(call_id: str, request: Request):
 async def tool_record_decision(call_id: str, request: Request):
     _require_tool_auth(request)
     if call_id not in calls:
-        raise HTTPException(404, "Call not found")
+        return {"ok": False, "error": "call not found"}
     body     = await request.json()
     decision = body.get("decision", "")
+    if not decision:
+        return {"ok": False, "error": "missing param: decision"}
     calls[call_id]["decision"] = decision
     _persist_call(calls[call_id])
     logger.info("record_decision call=%s decision=%s", call_id[:8], decision)
@@ -788,12 +837,15 @@ async def tool_set_language(call_id: str, request: Request):
     _require_tool_auth(request)
     body = await request.json()
     lang = body.get("language", "")
-    if lang in ("kn", "en"):
-        PROFILE["language"] = lang
-        _save_profile()
-        if call_id in calls:
-            calls[call_id]["lang"] = lang
-        logger.info("set_language call=%s language=%s", call_id[:8], lang)
+    if not lang:
+        return {"ok": False, "error": "missing param: language"}
+    if lang not in ("kn", "en"):
+        return {"ok": False, "error": "language must be kn or en"}
+    PROFILE["language"] = lang
+    _save_profile()
+    if call_id in calls:
+        calls[call_id]["lang"] = lang
+    logger.info("set_language call=%s language=%s", call_id[:8], lang)
     return {"ok": True}
 
 
@@ -801,7 +853,7 @@ async def tool_set_language(call_id: str, request: Request):
 async def tool_request_family_call(call_id: str, request: Request):
     _require_tool_auth(request)
     if call_id not in calls:
-        raise HTTPException(404, "Call not found")
+        return {"ok": False, "error": "call not found"}
     body   = await request.json()
     reason = body.get("reason", "")
     cn     = PROFILE.get("call_name", PROFILE["name"])
@@ -825,7 +877,7 @@ async def tool_request_family_call(call_id: str, request: Request):
 async def tool_report_chest_pain(call_id: str, request: Request):
     _require_tool_auth(request)
     if call_id not in calls:
-        raise HTTPException(404, "Call not found")
+        return {"ok": False, "error": "call not found"}
     body     = await request.json()
     red_flag = body.get("red_flag", True)   # default to true (safe side)
     answers  = body.get("answers", "")
@@ -978,6 +1030,8 @@ async def get_transcript():
 async def demo_fall():
     if not HEYKOALA_API_KEY or not PUBLIC_BASE_URL:
         raise HTTPException(500, "HEYKOALA_API_KEY or PUBLIC_BASE_URL not configured")
+    if _incident_running:
+        raise HTTPException(409, "Incident already in progress")
     asyncio.create_task(_escalate("Fall detected", "fall"))
     return {"ok": True}
 
@@ -987,6 +1041,8 @@ async def incident_simulate_fall():
     """Dashboard 'Simulate fall' button alias for /api/demo/fall."""
     if not HEYKOALA_API_KEY or not PUBLIC_BASE_URL:
         raise HTTPException(500, "HEYKOALA_API_KEY or PUBLIC_BASE_URL not configured")
+    if _incident_running:
+        raise HTTPException(409, "Incident already in progress")
     asyncio.create_task(_escalate("Fall detected", "fall"))
     return {"ok": True}
 
@@ -996,12 +1052,20 @@ async def incident_close():
     """Dashboard 'Close incident' button."""
     global _active_incident, _incident_running
     if _active_incident:
-        at = _now()
+        at      = _now()
+        inc_id  = _active_incident["id"]
+        # Expire all ringing calls that belong to this incident so they stop surfacing
+        for _c in calls.values():
+            if _c.get("incident_id") == inc_id and _c.get("status") == "ringing":
+                _c["status"] = "expired"
+                _persist_call(_c)
         _active_incident["status"]   = "resolved"
         _active_incident["resolved"] = True
         _active_incident["ended_at"] = at
         _active_incident["outcome"]  = "manually_closed"
-        _active_incident["timeline"].append({"at": at, "text": "Manually closed by operator"})
+        _active_incident["timeline"].append({
+            "at": at, "text": "Manually closed by operator", "label": _fmt_time(at),
+        })
         _persist_incident(_active_incident)
         _active_incident = None
     _incident_running = False
@@ -1010,9 +1074,10 @@ async def incident_close():
 
 @app.get("/api/summary")
 async def get_summary():
+    cn = PROFILE.get("call_name", PROFILE.get("name", "Elder"))
     resolved = [i for i in incidents if i.get("resolved")]
     if not resolved:
-        return {"summary": "No incidents today. Amma is well."}
+        return {"summary": f"No incidents today. {cn} is well."}
     return {"summary": resolved[-1].get("summary", "Incident resolved.")}
 
 
