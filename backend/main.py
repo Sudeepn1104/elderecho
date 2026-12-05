@@ -255,8 +255,12 @@ def _tool(name, description, call_id, path, params):
     }
 
 
-async def _twilio_notify(contact: dict, reason: str) -> None:
-    """Call + SMS a family contact's real phone number via Twilio. Fire-and-forget."""
+async def _twilio_notify(contact: dict, reason: str, friendly: bool = False) -> None:
+    """Call + SMS a family contact's real phone number via Twilio. Fire-and-forget.
+
+    friendly=True  → warm chat request ("Amma wants to talk to you")
+    friendly=False → emergency alert  ("Amma may need urgent help")
+    """
     if not USE_TWILIO:
         return
     phone = contact.get("phone", "").strip()
@@ -264,24 +268,37 @@ async def _twilio_notify(contact: dict, reason: str) -> None:
         logger.warning("twilio: no real phone for %s — set phone in profile.json", contact["id"])
         return
 
-    cn           = PROFILE.get("call_name", PROFILE["name"])
-    name         = contact.get("name", contact["id"])
-    contact_url  = f"{PUBLIC_BASE_URL}/contact?who={contact['id']}"
-    address      = PROFILE.get("address", "home")
+    cn          = PROFILE.get("call_name", PROFILE["name"])
+    name        = contact.get("name", contact["id"])
+    contact_url = f"{PUBLIC_BASE_URL}/contact?who={contact['id']}"
+    address     = PROFILE.get("address", "home")
 
-    twiml = (
-        "<Response>"
-        f"<Say>Hello {name}, this is Elder Echo. "
-        f"{cn} at {address} may need urgent help. "
-        "Please check your SMS for a link to respond. "
-        "Thank you.</Say>"
-        "</Response>"
-    )
-    sms_body = (
-        f"⚠️ ElderEcho: {cn} may need help. "
-        f"{reason}. "
-        f"Tap to respond: {contact_url}"
-    )
+    if friendly:
+        twiml = (
+            "<Response>"
+            f"<Say>Hello {name}, this is Elder Echo. "
+            f"{cn} would like to talk with you. "
+            "Please check your SMS for a link to join. Thank you.</Say>"
+            "</Response>"
+        )
+        sms_body = (
+            f"📞 {cn} wants to talk with you. "
+            f"Tap to join: {contact_url}"
+        )
+    else:
+        twiml = (
+            "<Response>"
+            f"<Say>Hello {name}, this is Elder Echo. "
+            f"{cn} at {address} may need urgent help. "
+            "Please check your SMS for a link to respond. "
+            "Thank you.</Say>"
+            "</Response>"
+        )
+        sms_body = (
+            f"⚠️ ElderEcho: {cn} may need help. "
+            f"{reason}. "
+            f"Tap to respond: {contact_url}"
+        )
 
     base = f"https://api.twilio.com/2010-04-01/Accounts/{TWILIO_ACCOUNT_SID}"
     auth = (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
@@ -328,18 +345,45 @@ def _config_for_call(call):
               "description": "kn for Kannada, en for English",
               "required": True, "location": "body"}],
         )
+        # Build a friendly list of contacts the agent can reference
+        family_contacts = [c for c in p["contacts"] if c["id"] != "ambulance"]
+        contact_opts = "; ".join(
+            f"{c['id']} ({c['relation']} {c['name']})" for c in family_contacts
+        )
+        call_family_tool = _tool(
+            "call_family_member",
+            (
+                f"Call a family member when {cn} asks to speak with someone. "
+                f"Available contacts: {contact_opts}."
+            ),
+            call_id, "call_family_member",
+            [
+                {"name": "contact_id", "type": "string",
+                 "description": f"ID of the contact to call. Options: {contact_opts}",
+                 "required": True, "location": "body"},
+                {"name": "reason", "type": "string",
+                 "description": f"Why {cn} wants to call (e.g. 'wants to chat', 'has a question')",
+                 "required": False, "location": "body"},
+            ],
+        )
         first_msg = (
             f"ನಮಸ್ಕಾರ {cn}, ಹೇಗಿದ್ದೀರಾ?" if lang == "kn"
             else f"Hello {cn}, how are you today?"
+        )
+        call_instr = (
+            f"If {cn} asks to call someone (son, daughter, neighbour, or by name), "
+            "use call_family_member immediately with the matching contact_id. "
+            "Then tell her their phone is ringing."
         )
         cfg.update({
             "system_prompt": (
                 f"You are ElderEcho, a warm companion for an {elder_desc} you call {cn}. "
                 f"Short sentences, one question at a time.\n\n"
+                f"{call_instr}\n\n"
                 f"{_LANG_RULES}"
             ),
             "first_message": first_msg,
-            "tools": [set_lang_tool],
+            "tools": [set_lang_tool, call_family_tool],
         })
 
     elif purpose == "emergency_check":
@@ -489,6 +533,22 @@ def _config_for_call(call):
         })
 
     # ── family / ambulance calls (English only) ──────────────────────────────────
+    elif purpose == "family_message":
+        cfg     = _family_config()
+        contact = next((c for c in p["contacts"] if c["id"] == call.get("target")), {})
+        name    = contact.get("name", "there")
+        cfg.update({
+            "system_prompt": (
+                "You are ElderEcho, a home companion assistant. Speak English only. "
+                f"{cn} would like to have a chat with {name}. "
+                "Tell them warmly that Amma wants to talk. Ask if they can speak now."
+            ),
+            "first_message": (
+                f"Hello {name}! {cn} would like to have a chat with you. "
+                "She's doing well and would love to talk. Can you speak now?"
+            ),
+        })
+
     elif purpose == "family_alert":
         cfg       = _family_config()
         incident  = next((i for i in incidents if i["id"] == call.get("incident_id")), None)
@@ -980,6 +1040,36 @@ async def tool_report_chest_pain(call_id: str, request: Request):
     _persist_call(calls[call_id])
     logger.info("report_chest_pain call=%s red_flag=%s", call_id[:8], red_flag)
     return {"ok": True}
+
+
+@app.post("/tools/{call_id}/call_family_member")
+async def tool_call_family_member(call_id: str, request: Request):
+    _require_tool_auth(request)
+    body       = await request.json()
+    contact_id = body.get("contact_id", "").strip()
+    reason     = body.get("reason", "wants to chat")
+
+    if not contact_id:
+        return {"ok": False, "error": "missing param: contact_id"}
+
+    contact = next((c for c in PROFILE["contacts"] if c["id"] == contact_id), None)
+    if not contact:
+        valid = [c["id"] for c in PROFILE["contacts"] if c["id"] != "ambulance"]
+        return {"ok": False, "error": f"unknown contact '{contact_id}'. Valid: {', '.join(valid)}"}
+
+    cn   = PROFILE.get("call_name", PROFILE["name"])
+    name = contact["name"]
+
+    async def _do():
+        try:
+            await _hk_start_call(contact_id, "family_message")
+        except Exception as exc:
+            logger.error("family_message HeyKoala error for %s: %s", contact_id, exc)
+        asyncio.create_task(_twilio_notify(contact, reason, friendly=True))
+
+    asyncio.create_task(_do())
+    logger.info("call_family_member call=%s contact=%s reason=%s", call_id[:8], contact_id, reason)
+    return {"ok": True, "message": f"Calling {name} now. Their phone will ring and they will get a message."}
 
 
 # ── language preference ────────────────────────────────────────────────────────
