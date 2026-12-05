@@ -7,8 +7,9 @@
   "allergies": [],
   "medicine": "Amlodipine 5mg at 8:00",
   "contacts": [
-    {"id": "ravi",      "name": "Ravi",   "relation": "son"},
-    {"id": "suresh",    "name": "Suresh", "relation": "neighbour"},
+    {"id": "ravi",      "name": "Ravi",   "relation": "son",       "city": "Mangaluru"},
+    {"id": "suresh",    "name": "Suresh", "relation": "neighbour", "city": "Mangaluru"},
+    {"id": "priya",     "name": "Priya",  "relation": "daughter",  "city": "Bengaluru"},
     {"id": "ambulance", "name": "Ambulance", "relation": "ambulance"}
   ]
 }

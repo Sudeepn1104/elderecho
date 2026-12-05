@@ -22,8 +22,8 @@ HEYKOALA_API_KEY   = os.getenv("HEYKOALA_API_KEY", "")
 PUBLIC_BASE_URL    = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 TOOL_SECRET        = os.getenv("TOOL_SECRET", "elderecho-secret-123")
-CHECK_SECONDS      = int(os.getenv("CHECK_SECONDS", "40"))
-RING_SECONDS       = int(os.getenv("RING_SECONDS", "20"))
+CHECK_SECONDS      = int(os.getenv("CHECK_SECONDS", "25"))
+RING_SECONDS       = int(os.getenv("RING_SECONDS", "15"))
 
 # ── profile ───────────────────────────────────────────────────────────────────
 with open(Path(__file__).parent / "profile.json") as _f:
@@ -94,44 +94,62 @@ def _config_for_call(call):
         })
 
     elif purpose == "emergency_check":
-        cfg.update({
-            "system_prompt": (
-                "You are ElderEcho. This is an urgent wellness check on an elderly woman named "
-                f"{p['name']} (Amma), age {p['age']}. "
-                "First ask her name and if she is okay. "
-                "If her response is unclear or confused, ask once more in simpler Kannada. "
-                "When you are confident, call report_status with level 'ok' or 'emergency' and a brief reason. "
-                "Speak only Kannada."
-            ),
-            "first_message": "ಅಮ್ಮಾ, ನೀವು ಸರಿ ಇದ್ದೀರಾ? ನಿಮ್ಮ ಹೆಸರು ಹೇಳಿ.",
-            "tools": [_tool(
-                "report_status",
-                "Report whether Amma is okay or needs emergency help.",
-                call_id, "report_status",
-                [
-                    {"name": "level",  "type": "string", "description": "ok or emergency", "required": True,  "location": "body"},
-                    {"name": "reason", "type": "string", "description": "Brief reason",    "required": False, "location": "body"},
-                ],
-            )],
-        })
+        attempt = call.get("attempt", 1)
+        report_tool = _tool(
+            "report_status",
+            "Report whether Amma is okay or needs emergency help.",
+            call_id, "report_status",
+            [
+                {"name": "level",  "type": "string", "description": "ok or emergency", "required": True,  "location": "body"},
+                {"name": "reason", "type": "string", "description": "Brief summary of what she said", "required": False, "location": "body"},
+            ],
+        )
+        if attempt == 1:
+            cfg.update({
+                "system_prompt": (
+                    f"You are ElderEcho. Urgent wellness check on {p['name']} (Amma), age {p['age']}. "
+                    "Ask her: 'Are you okay? What happened?' Listen carefully. "
+                    "Then ask: 'Do you need help?' "
+                    "When you understand her situation, call report_status with level 'ok' or 'emergency' "
+                    "and briefly describe what she told you as the reason. "
+                    "Speak only Kannada. Short sentences."
+                ),
+                "first_message": "ಅಮ್ಮಾ, ನೀವು ಸರಿ ಇದ್ದೀರಾ? ಏನಾಯಿತು?",
+                "tools": [report_tool],
+            })
+        else:
+            cfg.update({
+                "system_prompt": (
+                    f"You are ElderEcho. Second urgent check on {p['name']} (Amma), age {p['age']}. "
+                    "Speak very simply. Ask if she can hear you and say anything at all. "
+                    "If she responds and seems okay, call report_status level 'ok'. "
+                    "If no clear response or she sounds distressed, call report_status level 'emergency'. "
+                    "Speak only Kannada. Very short sentences."
+                ),
+                "first_message": "ಅಮ್ಮಾ, ನನ್ನ ಮಾತು ಕೇಳಿಸುತ್ತಿದೆಯೇ? ಏನಾದರೂ ಹೇಳಿ.",
+                "tools": [report_tool],
+            })
 
     elif purpose == "family_alert":
         incident = next((i for i in incidents if i["id"] == call.get("incident_id")), None)
         reason   = incident["reason"] if incident else "An incident"
         contact  = next((c for c in p["contacts"] if c["id"] == call.get("target")), {})
         relation = contact.get("relation", "family member")
+        amma_stmt = (incident or {}).get("amma_statement", "")
+        amma_part = f" Amma said: '{amma_stmt}'." if amma_stmt else ""
         cfg.update({
             "system_prompt": (
                 "You are ElderEcho, a home safety assistant. Speak English. "
                 f"{reason} has been detected for {p['name']} (Amma), age {p['age']}, "
-                f"at {p['address']}. "
+                f"at {p['address']}.{amma_part} "
                 "Explain what happened in 2 sentences. "
                 "Then ask: 'Are you able to come help, or should I call an ambulance?' "
                 "When you have a clear answer, call record_decision."
             ),
             "first_message": (
                 f"Hello, this is ElderEcho calling about {p['name']}, your {relation}. "
-                f"{reason} has been detected. Are you able to come, or should I call an ambulance?"
+                f"{reason} has been detected.{amma_part} "
+                "Are you able to come, or should I call an ambulance?"
             ),
             "tools": [_tool(
                 "record_decision",
@@ -144,9 +162,11 @@ def _config_for_call(call):
         })
 
     elif purpose == "ambulance":
-        incident = next((i for i in incidents if i["id"] == call.get("incident_id")), None)
-        reason   = incident["reason"] if incident else "An incident"
+        incident  = next((i for i in incidents if i["id"] == call.get("incident_id")), None)
+        reason    = incident["reason"] if incident else "An incident"
         allergies = ", ".join(p["allergies"]) if p["allergies"] else "none"
+        amma_stmt = (incident or {}).get("amma_statement", "")
+        amma_part = f" Amma reported: '{amma_stmt}'." if amma_stmt else ""
         cfg.update({
             "system_prompt": (
                 "You are ElderEcho. SIMULATED AMBULANCE CALL — not a real dispatch. "
@@ -155,7 +175,7 @@ def _config_for_call(call):
             "first_message": (
                 f"SIMULATED AMBULANCE DISPATCH. "
                 f"Patient: {p['name']}. Age: {p['age']}. Address: {p['address']}. "
-                f"Situation: {reason}. "
+                f"Situation: {reason}.{amma_part} "
                 f"Medical conditions: {', '.join(p['conditions'])}. "
                 f"Current medication: {p['medicine']}. "
                 f"Allergies: {allergies}. "
@@ -168,7 +188,7 @@ def _config_for_call(call):
 
 # ── HeyKoala call management ──────────────────────────────────────────────────
 
-async def _hk_start_call(target, purpose, incident_id=None):
+async def _hk_start_call(target, purpose, incident_id=None, attempt=1):
     call_id = str(uuid.uuid4())
 
     if target == "parent":
@@ -193,6 +213,7 @@ async def _hk_start_call(target, purpose, incident_id=None):
         "purpose":     purpose,
         "target":      target,
         "incident_id": incident_id,
+        "attempt":     attempt,
         "status":      "ringing",
         "verdict":     None,
         "decision":    None,
@@ -296,51 +317,79 @@ async def _escalate(reason, source):
         )
         step(f"Resolved: {outcome}")
 
-    step(f"Raised: {reason} (source={source})")
+    step(f"Fall detected (source={source})")
+
+    # Contact call sequence: (id, display_name, max_attempts)
+    CONTACT_SEQUENCE = [
+        ("ravi",   "Ravi",   2),
+        ("suresh", "Suresh", 1),
+        ("priya",  "Priya",  1),
+    ]
 
     try:
-        # (a) emergency_check → parent
-        inc["step"] = "emergency_check"
-        inc["step_at"] = _now()
-        step("Starting emergency_check → parent")
-        call = await _hk_start_call("parent", "emergency_check", incident_id)
-        verdict = await _wait_verdict(call["call_id"], CHECK_SECONDS)
-        step(f"emergency_check verdict: {verdict}")
-        if verdict == "ok":
-            resolve("parent_ok")
-            return
-
-        # (b) family contacts in order
-        for contact in PROFILE["contacts"]:
-            if contact["id"] == "ambulance":
-                continue
-            inc["step"] = f"contact:{contact['id']}"
+        # (a+b) Ask Amma — two attempts
+        for attempt in (1, 2):
+            inc["step"] = f"emergency_check_{attempt}"
             inc["step_at"] = _now()
-            step(f"Alerting {contact['name']} ({contact['relation']})")
-            try:
-                call = await _hk_start_call(contact["id"], "family_alert", incident_id)
-                decision = await _wait_decision(call["call_id"], RING_SECONDS)
-                step(f"{contact['name']} decision: {decision}")
-                if decision in ("coming", "handled"):
-                    resolve(f"{contact['id']}_{decision}")
-                    return
-            except Exception as e:
-                step(f"Alert {contact['name']} error: {e}")
+            step(f"Asking Amma (attempt {attempt}/2)")
+            call = await _hk_start_call("parent", "emergency_check", incident_id, attempt=attempt)
+            verdict = await _wait_verdict(call["call_id"], CHECK_SECONDS)
+            if verdict == "ok":
+                resolve("Amma confirmed she is okay")
+                return
+            if attempt == 1:
+                step("Amma didn't answer clearly (attempt 1)")
+            else:
+                step("Amma didn't answer clearly — escalating to contacts")
 
-        # (c) ambulance
+        # (c-e) Contact escalation
+        skip_to_ambulance = False
+        for cid, cname, max_attempts in CONTACT_SEQUENCE:
+            if skip_to_ambulance:
+                break
+            for attempt in range(1, max_attempts + 1):
+                inc["step"] = f"contact:{cid}:{attempt}"
+                inc["step_at"] = _now()
+                label = (
+                    f"Calling {cname} (attempt {attempt}/{max_attempts})"
+                    if max_attempts > 1 else f"Calling {cname}"
+                )
+                step(label)
+                try:
+                    call = await _hk_start_call(cid, "family_alert", incident_id, attempt=attempt)
+                    decision = await _wait_decision(call["call_id"], RING_SECONDS)
+                    if decision == "call_ambulance":
+                        step(f"{cname} requested ambulance")
+                        skip_to_ambulance = True
+                        break
+                    elif decision == "coming":
+                        resolve(f"{cname} is coming")
+                        return
+                    elif decision == "handled":
+                        resolve(f"{cname} handled the situation")
+                        return
+                    else:
+                        no_ans = f"{cname} didn't answer"
+                        if max_attempts > 1 and attempt < max_attempts:
+                            no_ans += f" (attempt {attempt})"
+                        step(no_ans)
+                except Exception as e:
+                    step(f"Alert {cname} error: {e}")
+
+        # (f) Ambulance
         inc["step"] = "ambulance"
         inc["step_at"] = _now()
-        step("No contact resolved; dispatching ambulance (SIMULATED)", simulated=True)
+        step("Calling ambulance (SIMULATED)", simulated=True)
         try:
             await _hk_start_call("ambulance", "ambulance", incident_id)
         except Exception as e:
             step(f"Ambulance call error: {e}")
-        resolve("ambulance_called")
+        resolve("Ambulance dispatched (simulated)")
 
     except Exception as e:
         step(f"Unexpected error: {e}")
         if not inc.get("resolved"):
-            resolve("error")
+            resolve("Error during escalation")
     finally:
         _incident_running = False
         _active_incident  = None
@@ -401,6 +450,12 @@ async def tool_report_status(call_id: str, request: Request):
     level  = body.get("level", "")
     reason = body.get("reason", "")
     calls[call_id]["verdict"] = level
+    # Persist what Amma said for use in family/ambulance briefings
+    inc_id = calls[call_id].get("incident_id")
+    if inc_id and reason:
+        inc = next((i for i in incidents if i["id"] == inc_id), None)
+        if inc:
+            inc["amma_statement"] = reason
     logger.info("report_status call=%s level=%s reason=%s", call_id[:8], level, reason)
     return {"ok": True}
 

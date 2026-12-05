@@ -32,8 +32,9 @@
 
   // ---------------------------------------------------------------- mock API
   const DEFAULT_CONTACTS = [
-    { id: 'ravi', name: 'Ravi', relation: 'Son' },
-    { id: 'meena', name: 'Meena', relation: 'Neighbour' },
+    { id: 'ravi',   name: 'Ravi',   relation: 'Son' },
+    { id: 'suresh', name: 'Suresh', relation: 'Neighbour' },
+    { id: 'priya',  name: 'Priya',  relation: 'Daughter' },
   ];
   const T = { check: 15000, ring: 20000 }; // CHECK_SECONDS / RING_SECONDS in the mock
 

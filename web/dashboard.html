@@ -228,10 +228,27 @@
 
     const isActive = (inc) => !!inc && inc.status !== 'resolved' && inc.status !== 'closed' && !inc.ended_at;
 
+    const LADDER = [
+      { key: 'detected',          n: '⚠️',  t: 'Fall detected',  s: 'Pendant or dashboard' },
+      { key: 'emergency_check_1', n: '🗣️',  t: 'Ask Amma',       s: 'Attempt 1 of 2' },
+      { key: 'emergency_check_2', n: '🗣️',  t: 'Ask Amma',       s: 'Attempt 2 of 2' },
+      { key: 'contact:ravi:1',    n: '👨',  t: 'Call Ravi',      s: 'Son · attempt 1 of 2' },
+      { key: 'contact:ravi:2',    n: '👨',  t: 'Call Ravi',      s: 'Son · attempt 2 of 2' },
+      { key: 'contact:suresh:1',  n: '🏠',  t: 'Call Suresh',    s: 'Neighbour' },
+      { key: 'contact:priya:1',   n: '👩',  t: 'Call Priya',     s: 'Daughter' },
+      { key: 'ambulance',         n: '🚑',  t: 'Ambulance',      s: '<span class="tag">SIMULATED</span>' },
+    ];
+
     function stepText(step, contacts) {
       if (!step) return '';
-      if (step === 'emergency_check') return 'Asking Amma if she is okay';
+      if (step === 'emergency_check_1' || step === 'emergency_check') return 'Asking Amma if she is okay (attempt 1)';
+      if (step === 'emergency_check_2') return 'Asking Amma if she is okay (attempt 2)';
       if (step === 'ambulance') return 'Ambulance called (simulated)';
+      const m = step.match(/^contact:(\w+):(\d+)$/);
+      if (m) {
+        const c = contacts.find((x) => x.id === m[1]);
+        return c ? `Calling ${c.name} (attempt ${m[2]})` : `Calling ${m[1]}`;
+      }
       if (step.startsWith('contact:')) {
         const c = contacts.find((x) => x.id === step.slice(8));
         return c ? `Calling ${c.name} (${c.relation.toLowerCase()})` : 'Calling family';
@@ -264,17 +281,11 @@
       $('st-timer').hidden = !inc;
     }
 
-    function renderLadder(inc, contacts) {
-      const steps = [
-        { key: 'detected', n: '⚠️', t: 'Fall detected', s: 'Pendant or dashboard' },
-        { key: 'emergency_check', n: '🗣️', t: 'Ask Amma', s: '"Are you okay?" ×2' },
-        ...contacts.map((c) => ({ key: 'contact:' + c.id, n: c.relation.toLowerCase() === 'son' ? '👨' : '🏠', t: 'Call ' + c.name, s: c.relation })),
-        { key: 'ambulance', n: '🚑', t: 'Ambulance', s: '<span class="tag">SIMULATED</span>' },
-      ];
+    function renderLadder(inc) {
       let idx = -1;
-      if (inc) idx = Math.max(1, steps.findIndex((st) => st.key === inc.step));
+      if (inc) idx = Math.max(1, LADDER.findIndex((st) => st.key === inc.step));
       const active = isActive(inc);
-      $('ladder').innerHTML = steps.map((st, i) => {
+      $('ladder').innerHTML = LADDER.map((st, i) => {
         let cls = '';
         if (inc && i < idx) cls = 'done';
         if (inc && i === idx) cls = active ? 'active' : 'done';
@@ -359,7 +370,7 @@
         const contacts = (s.contacts && s.contacts.length ? s.contacts : DEFAULT_CONTACTS)
           .map((c) => ({ id: c.id || String(c.name).toLowerCase(), name: c.name, relation: c.relation || c.role || 'Contact' }));
         incident = s.incident || null;
-        renderStatus(s, contacts); renderLadder(incident, contacts); renderTimeline(incident);
+        renderStatus(s, contacts); renderLadder(incident); renderTimeline(incident);
         contactsCache = contacts;
         renderSummary(s); renderMeds(s.medicines || s.medicine_log); renderNotes(s.notes);
         tickClock();
