@@ -177,8 +177,19 @@ async def _hk_start_call(target, purpose, incident_id=None):
         contact = next((c for c in PROFILE["contacts"] if c["id"] == target), None)
         pname = contact["name"] if contact else target.capitalize()
 
+    # Build context for family_alert calls so contact page can show the reason
+    context = {}
+    if incident_id:
+        inc = next((i for i in incidents if i["id"] == incident_id), None)
+        if inc:
+            context = {
+                "incident_id": incident_id,
+                "message": f"{inc['reason']} detected. Please respond.",
+            }
+
     record = {
         "call_id":     call_id,
+        "id":          call_id,  # alias used by contact.html
         "purpose":     purpose,
         "target":      target,
         "incident_id": incident_id,
@@ -188,6 +199,8 @@ async def _hk_start_call(target, purpose, incident_id=None):
         "token":       None,
         "room_name":   None,
         "created_at":  _now(),
+        "transcript":  [],
+        "context":     context,
     }
     calls[call_id] = record
 
@@ -230,7 +243,7 @@ async def _wait_decision(call_id, timeout):
         c = calls.get(call_id, {})
         if c.get("decision"):
             return c["decision"]
-        if c.get("status") == "ended":
+        if c.get("status") in ("ended", "declined"):
             return None
         await asyncio.sleep(1)
     return None
@@ -253,19 +266,27 @@ async def _escalate(reason, source):
         "source":     source,
         "started_at": _now(),
         "steps":      [],
+        "timeline":   [],
+        "step":       "detected",
+        "step_at":    _now(),
+        "status":     "active",
         "resolved":   False,
         "outcome":    None,
+        "ended_at":   None,
         "summary":    None,
     }
     incidents.append(inc)
     _active_incident = inc
 
-    def step(text):
-        inc["steps"].append({"time": _now(), "text": text})
+    def step(text, simulated=False):
+        at = _now()
+        inc["steps"].append({"time": at, "text": text})
+        inc["timeline"].append({"at": at, "text": text, "simulated": simulated})
         logger.info("[%s] %s", incident_id[:8], text)
 
     def resolve(outcome):
         inc["resolved"]  = True
+        inc["status"]    = "resolved"
         inc["outcome"]   = outcome
         inc["ended_at"]  = _now()
         inc["summary"]   = (
@@ -279,6 +300,8 @@ async def _escalate(reason, source):
 
     try:
         # (a) emergency_check → parent
+        inc["step"] = "emergency_check"
+        inc["step_at"] = _now()
         step("Starting emergency_check → parent")
         call = await _hk_start_call("parent", "emergency_check", incident_id)
         verdict = await _wait_verdict(call["call_id"], CHECK_SECONDS)
@@ -291,6 +314,8 @@ async def _escalate(reason, source):
         for contact in PROFILE["contacts"]:
             if contact["id"] == "ambulance":
                 continue
+            inc["step"] = f"contact:{contact['id']}"
+            inc["step_at"] = _now()
             step(f"Alerting {contact['name']} ({contact['relation']})")
             try:
                 call = await _hk_start_call(contact["id"], "family_alert", incident_id)
@@ -303,7 +328,9 @@ async def _escalate(reason, source):
                 step(f"Alert {contact['name']} error: {e}")
 
         # (c) ambulance
-        step("No contact resolved; dispatching ambulance (SIMULATED)")
+        inc["step"] = "ambulance"
+        inc["step_at"] = _now()
+        step("No contact resolved; dispatching ambulance (SIMULATED)", simulated=True)
         try:
             await _hk_start_call("ambulance", "ambulance", incident_id)
         except Exception as e:
@@ -329,6 +356,15 @@ async def api_call_start():
         raise HTTPException(500, "PUBLIC_BASE_URL not configured")
     record = await _hk_start_call("parent", "checkin")
     return {"token": record["token"], "room_name": record["room_name"], "call_id": record["call_id"]}
+
+
+@app.post("/api/checkin")
+async def api_checkin():
+    """Dashboard 'Start check-in' button alias."""
+    if not HEYKOALA_API_KEY or not PUBLIC_BASE_URL:
+        raise HTTPException(500, "HEYKOALA_API_KEY or PUBLIC_BASE_URL not configured")
+    record = await _hk_start_call("parent", "checkin")
+    return {"ok": True, "token": record["token"], "room_name": record["room_name"], "call_id": record["call_id"]}
 
 
 @app.post("/voice/config")
@@ -385,11 +421,27 @@ async def tool_record_decision(call_id: str, request: Request):
 
 @app.get("/api/poll/{who}")
 async def poll(who: str):
-    ringing = [c for c in calls.values() if c["target"] == who and c["status"] == "ringing"]
+    target_calls = [c for c in calls.values() if c["target"] == who]
+    ringing = [c for c in target_calls if c["status"] == "ringing"]
+
+    # Latest call for this target regardless of status (used by contact.html after answering)
+    latest_any = max(target_calls, key=lambda c: c["created_at"], default=None)
+    latest_safe = None
+    if latest_any:
+        latest_safe = {k: v for k, v in latest_any.items() if k not in ("token", "transcript")}
+
     if not ringing:
-        return {"call": None}
+        return {"who": who, "call": None, "latest": latest_safe}
+
     latest = max(ringing, key=lambda c: c["created_at"])
-    return {"call": {"call_id": latest["call_id"], "token": latest["token"], "purpose": latest["purpose"]}}
+    call_data = {
+        "id":      latest["call_id"],   # contact.html uses .id
+        "call_id": latest["call_id"],   # home.html uses .call_id
+        "token":   latest["token"],
+        "purpose": latest["purpose"],
+        "context": latest.get("context", {}),
+    }
+    return {"who": who, "call": call_data, "latest": latest_safe}
 
 
 @app.post("/api/calls/{call_id}/joined")
@@ -408,6 +460,14 @@ async def call_ended(call_id: str):
     return {"ok": True}
 
 
+@app.post("/api/calls/{call_id}/declined")
+async def call_declined(call_id: str):
+    if call_id not in calls:
+        raise HTTPException(404, "Call not found")
+    calls[call_id]["status"] = "declined"
+    return {"ok": True}
+
+
 @app.post("/api/calls/{call_id}/decision")
 async def call_decision(call_id: str, request: Request):
     if call_id not in calls:
@@ -415,6 +475,34 @@ async def call_decision(call_id: str, request: Request):
     body = await request.json()
     calls[call_id]["decision"] = body.get("decision")
     return {"ok": True}
+
+
+@app.post("/api/calls/{call_id}/transcript")
+async def call_transcript(call_id: str, request: Request):
+    if call_id not in calls:
+        raise HTTPException(404, "Call not found")
+    body = await request.json()
+    calls[call_id]["transcript"].append({
+        "at":      _now(),
+        "speaker": body.get("speaker"),
+        "text":    body.get("text", ""),
+        "id":      body.get("id"),
+    })
+    return {"ok": True}
+
+
+@app.get("/api/transcript")
+async def get_transcript():
+    """Return the most recent call's transcript for the dashboard."""
+    active = [c for c in calls.values() if c["status"] in ("active", "ringing")]
+    if active:
+        c = max(active, key=lambda x: x["created_at"])
+        return {"who": c["target"], "call_id": c["call_id"], "status": c["status"], "lines": c.get("transcript", [])}
+    with_lines = [c for c in calls.values() if c.get("transcript")]
+    if with_lines:
+        c = max(with_lines, key=lambda x: x["created_at"])
+        return {"who": c["target"], "call_id": c["call_id"], "status": "ended", "lines": c["transcript"]}
+    return {"who": None, "call_id": None, "status": None, "lines": []}
 
 
 # ── demo + state ──────────────────────────────────────────────────────────────
@@ -427,16 +515,65 @@ async def demo_fall():
     return {"ok": True}
 
 
+@app.post("/api/incident/simulate_fall")
+async def incident_simulate_fall():
+    """Dashboard 'Simulate fall' button alias for /api/demo/fall."""
+    if not HEYKOALA_API_KEY or not PUBLIC_BASE_URL:
+        raise HTTPException(500, "HEYKOALA_API_KEY or PUBLIC_BASE_URL not configured")
+    asyncio.create_task(_escalate("Fall detected", "fall"))
+    return {"ok": True}
+
+
+@app.post("/api/incident/close")
+async def incident_close():
+    """Dashboard 'Close incident' button."""
+    global _active_incident, _incident_running
+    if _active_incident:
+        at = _now()
+        _active_incident["status"]   = "resolved"
+        _active_incident["resolved"] = True
+        _active_incident["ended_at"] = at
+        _active_incident["outcome"]  = "manually_closed"
+        _active_incident["timeline"].append({"at": at, "text": "Manually closed by operator"})
+        _active_incident = None
+    _incident_running = False
+    return {"ok": True}
+
+
+@app.get("/api/summary")
+async def get_summary():
+    resolved = [i for i in incidents if i.get("resolved")]
+    if not resolved:
+        return {"summary": "No incidents today. Amma is well."}
+    return {"summary": resolved[-1].get("summary", "Incident resolved.")}
+
+
 @app.get("/api/state")
 async def get_state():
     recent_calls = sorted(calls.values(), key=lambda c: c["created_at"], reverse=True)[:20]
-    # strip tokens from state output
-    safe_calls = [{k: v for k, v in c.items() if k != "token"} for c in recent_calls]
+    safe_calls = [{k: v for k, v in c.items() if k not in ("token", "transcript")} for c in recent_calls]
+
+    # Active or most recent incident for dashboard display
+    display_incident = _active_incident or (incidents[-1] if incidents else None)
+
+    # Last resolved summary
+    resolved = [i for i in incidents if i.get("resolved")]
+    last_summary = resolved[-1]["summary"] if resolved else None
+
+    # Contacts without ambulance entry
+    contacts = [c for c in PROFILE.get("contacts", []) if c["id"] != "ambulance"]
+
     return {
         "profile":          PROFILE,
+        "incident":         display_incident,
         "active_incident":  _active_incident,
         "recent_incidents": incidents[-5:],
         "recent_calls":     safe_calls,
+        "contacts":         contacts,
+        "status":           "emergency" if _active_incident else "ok",
+        "medicines":        [],
+        "notes":            [],
+        "last_summary":     last_summary,
     }
 
 

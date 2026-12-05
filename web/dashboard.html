@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ElderEcho Dashboard</title>
+  <script src="api.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #f6f2ec; --card: #fff; --ink: #2a2118; --muted: #74675a; --line: #ece4da; --shadow: rgba(0,0,0,.06);
+      --brand: #c0570c; --ok: #1e7e46; --ok-bg: #e6f5ec; --alert: #c62828; --alert-bg: #fdecea;
+      --amber: #92400e; --amber-bg: #fef3c7; --blue: #1d4ed8; --blue-bg: #eef2ff; --new: #fff4d6;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #14120f; --card: #1f1c18; --ink: #f3ede6; --muted: #a89c8f; --line: #332e28; --shadow: rgba(0,0,0,.4);
+        --brand: #f08a3e; --ok: #4ade80; --ok-bg: #12301f; --alert: #f87171; --alert-bg: #3a1616;
+        --amber: #fcd34d; --amber-bg: #3d2f0a; --blue: #93b4ff; --blue-bg: #1c2340; --new: #3d3415;
+      }
+    }
+    :root[data-theme="dark"] {
+      --bg: #14120f; --card: #1f1c18; --ink: #f3ede6; --muted: #a89c8f; --line: #332e28; --shadow: rgba(0,0,0,.4);
+      --brand: #f08a3e; --ok: #4ade80; --ok-bg: #12301f; --alert: #f87171; --alert-bg: #3a1616;
+      --amber: #fcd34d; --amber-bg: #3d2f0a; --blue: #93b4ff; --blue-bg: #1c2340; --new: #3d3415;
+    }
+    body { background: var(--bg); color: var(--ink); font-family: 'Segoe UI', 'Noto Sans Kannada', system-ui, sans-serif; font-size: 16px; }
+    .page { max-width: 1280px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .logo { font-size: 1.5rem; font-weight: 700; color: var(--brand); }
+    .logo small { font-size: .9rem; color: var(--muted); font-weight: 500; margin-left: 8px; }
+    .right { display: flex; align-items: center; gap: 12px; }
+    .live { font-size: .85rem; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+    .live i { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); display: inline-block; }
+    .live.down i { background: var(--alert); }
+    #theme { background: none; border: 1px solid var(--line); color: var(--ink); border-radius: 8px; padding: 4px 10px; cursor: pointer; font-size: .9rem; }
+
+    .controls { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    .controls button {
+      padding: 14px 10px; border-radius: 12px; border: 2px solid var(--line); background: var(--card); color: var(--ink);
+      font-size: 1rem; font-weight: 600; cursor: pointer; transition: transform .1s, border-color .15s;
+    }
+    .controls button:hover { border-color: var(--brand); }
+    .controls button:active { transform: scale(.97); }
+    .controls button:disabled { opacity: .45; cursor: not-allowed; }
+    .controls .fall { background: #c62828; border-color: #c62828; color: #fff; }
+
+    .status {
+      border-radius: 20px; padding: 24px 28px; display: grid; grid-template-columns: auto 1fr auto; gap: 20px; align-items: center;
+      background: var(--ok-bg); border: 3px solid var(--ok);
+    }
+    .status .icon { font-size: 3.2rem; line-height: 1; }
+    .status h1 { font-size: clamp(1.6rem, 4vw, 2.6rem); color: var(--ok); line-height: 1.1; }
+    .status p { color: var(--muted); margin-top: 6px; font-size: 1.1rem; }
+    .status .timer { text-align: right; }
+    .status .timer b { display: block; font-size: clamp(2rem, 5vw, 3.2rem); font-variant-numeric: tabular-nums; }
+    .status .timer span { font-size: .85rem; color: var(--muted); }
+    .status.emergency { background: var(--alert-bg); border-color: var(--alert); animation: flash 1.4s ease-in-out infinite; }
+    .status.emergency h1 { color: var(--alert); }
+    @keyframes flash { 50% { box-shadow: 0 0 0 8px rgba(198,40,40,.2); } }
+
+    .ladder { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; }
+    .stepbox { background: var(--card); border: 2px solid var(--line); border-radius: 14px; padding: 12px; text-align: center; }
+    .stepbox .n { font-size: 1.6rem; }
+    .stepbox .t { font-weight: 600; font-size: .95rem; margin-top: 4px; }
+    .stepbox .s { font-size: .78rem; color: var(--muted); }
+    .stepbox.done { border-color: var(--ok); background: var(--ok-bg); }
+    .stepbox.active { border-color: var(--alert); background: var(--alert-bg); animation: flash 1.4s ease-in-out infinite; }
+    .tag { display: inline-block; background: var(--amber-bg); color: var(--amber); font-size: .7rem; font-weight: 700; padding: 2px 6px; border-radius: 4px; letter-spacing: .4px; }
+
+    .grid { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; }
+    .card { background: var(--card); border-radius: 18px; padding: 18px 20px; box-shadow: 0 2px 10px var(--shadow); }
+    .card h2 { font-size: 1rem; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); margin-bottom: 12px; }
+    .col { display: flex; flex-direction: column; gap: 16px; }
+
+    .rows { list-style: none; max-height: 420px; overflow: auto; }
+    .rows li { display: grid; grid-template-columns: 92px 1fr; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 1.02rem; line-height: 1.4; }
+    .rows li:last-child { border: none; }
+    .rows time { color: var(--muted); font-variant-numeric: tabular-nums; font-size: .9rem; padding-top: 2px; }
+    .rows li.new { animation: newrow 1.2s ease-out; }
+    @keyframes newrow { from { background: var(--new); } to { background: transparent; } }
+    .rows li.empty, .meds li.empty { display: block; }
+    .empty { color: var(--muted); font-style: italic; }
+
+    .summary { font-size: 1.05rem; line-height: 1.55; }
+
+    .meds { list-style: none; }
+    .meds li { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); gap: 10px; }
+    .meds li:last-child { border: none; }
+    .meds .time { color: var(--muted); font-size: .9rem; margin-right: 8px; font-variant-numeric: tabular-nums; }
+    .pill { font-size: .8rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; text-transform: uppercase; letter-spacing: .4px; }
+    .pill.taken { background: var(--ok-bg); color: var(--ok); }
+    .pill.missed { background: var(--alert-bg); color: var(--alert); }
+    .pill.pending { background: var(--blue-bg); color: var(--blue); }
+
+    #transcript-card { display: none; }
+    #transcript-card.on { display: block; }
+    .tr { list-style: none; max-height: 320px; overflow: auto; }
+    .tr li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+    .tr li:last-child { border: none; }
+    .tr .sp time { color: var(--muted); font-weight: 400; margin-left: 6px; text-transform: none; }
+    .tr .sp { font-size: .8rem; font-weight: 700; color: var(--brand); text-transform: uppercase; letter-spacing: .4px; }
+    .tr .kn { font-size: 1.15rem; }
+    .tr .en { color: var(--muted); font-size: .95rem; }
+
+    .modal { position: fixed; inset: 0; background: rgba(10,8,6,.6); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+    .modal.on { display: flex; }
+    .modal .box { background: var(--card); border-radius: 20px; padding: 28px; max-width: 640px; width: 100%; }
+    .modal h3 { font-size: 1.4rem; margin-bottom: 12px; color: var(--brand); }
+    .modal p { font-size: 1.15rem; line-height: 1.6; white-space: pre-wrap; }
+    .modal button { margin-top: 20px; padding: 12px 20px; border-radius: 10px; border: none; background: var(--brand); color: #fff; font-weight: 600; font-size: 1rem; cursor: pointer; }
+
+    #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px; font-size: .95rem; opacity: 0; transition: opacity .2s; pointer-events: none; }
+    #toast.on { opacity: 1; }
+
+    @media (max-width: 860px) {
+      .grid { grid-template-columns: 1fr; }
+      .controls { grid-template-columns: 1fr 1fr; }
+      .ladder { grid-auto-flow: row; }
+      .stepbox { display: grid; grid-template-columns: 40px 1fr; text-align: left; align-items: center; column-gap: 8px; }
+      .stepbox .n { grid-row: span 2; font-size: 1.4rem; }
+      .stepbox .t { margin: 0; }
+      .status { grid-template-columns: auto 1fr; padding: 18px; }
+      .status .timer { grid-column: 1 / -1; text-align: left; }
+      .rows li { grid-template-columns: 78px 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header>
+      <div class="logo">ElderEcho<small>Family dashboard · Amma</small></div>
+      <div class="right">
+        <div class="live" id="live"><i></i><span>Live</span></div>
+        <button id="theme" onclick="toggleTheme()" aria-label="Toggle light or dark mode">◐</button>
+      </div>
+    </header>
+
+    <div class="controls">
+      <button onclick="act('/api/checkin', 'Check-in call started')">📞 Start check-in</button>
+      <button class="fall" id="fall-btn" onclick="act('/api/incident/simulate_fall', 'Fall simulated')">⚠️ Simulate fall</button>
+      <button id="close-btn" onclick="act('/api/incident/close', 'Incident closed')">✅ Close incident</button>
+      <button onclick="dailySummary()">📋 Show daily summary</button>
+    </div>
+
+    <section class="status" id="status">
+      <div class="icon" id="st-icon">💚</div>
+      <div>
+        <h1 id="st-title">Amma is OK</h1>
+        <p id="st-sub">Loading…</p>
+      </div>
+      <div class="timer" id="st-timer" hidden><b id="st-clock">0:00</b><span id="st-clock-label">since alert · target under 3:00</span></div>
+    </section>
+
+    <section class="ladder" id="ladder"></section>
+
+    <div class="grid">
+      <div class="col">
+        <section class="card">
+          <h2>Live incident timeline</h2>
+          <ul class="rows" id="timeline"><li class="empty">No incident yet. Everything is calm.</li></ul>
+        </section>
+        <section class="card" id="transcript-card">
+          <h2 id="transcript-title">Live call · with English meaning</h2>
+          <ul class="tr" id="transcript"></ul>
+        </section>
+      </div>
+      <div class="col">
+        <section class="card">
+          <h2>Event summary</h2>
+          <div class="summary" id="summary"><span class="empty">A summary appears here after every alert.</span></div>
+        </section>
+        <section class="card">
+          <h2>Medicines today</h2>
+          <ul class="meds" id="meds"><li class="empty">–</li></ul>
+        </section>
+        <section class="card">
+          <h2>Recent notes</h2>
+          <ul class="rows" id="notes"><li class="empty">No notes yet.</li></ul>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="modal" onclick="if (event.target === this) this.classList.remove('on')">
+    <div class="box">
+      <h3>📋 Today's summary</h3>
+      <p id="modal-text">Loading…</p>
+      <button onclick="document.getElementById('modal').classList.remove('on')">Close</button>
+    </div>
+  </div>
+  <div id="toast"></div>
+
+  <script>
+    const { api, fmtTime, toDate, esc, DEFAULT_CONTACTS } = EE;
+    const $ = (id) => document.getElementById(id);
+    const REFRESH_MS = 2000;
+
+    // Theme: follows the system, the ◐ button overrides it (remembered on this device).
+    function applyTheme(t) { if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; }
+    try { applyTheme(localStorage.getItem('ee_theme')); } catch {}
+    function toggleTheme() {
+      const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+      const next = dark ? 'light' : 'dark';
+      applyTheme(next);
+      try { localStorage.setItem('ee_theme', next); } catch {}
+    }
+
+    let incident = null;
+    let seenRows = 0, lastIncidentId = null;
+
+    function toast(msg) {
+      const t = $('toast'); t.textContent = msg; t.classList.add('on');
+      clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('on'), 2200);
+    }
+
+    async function act(path, msg) {
+      try { const r = await api(path, { method: 'POST' }); toast(r && r.ok === false && r.detail ? r.detail : msg); refresh(); }
+      catch (e) { toast('Error: ' + e.message); }
+    }
+
+    async function dailySummary() {
+      $('modal-text').textContent = 'Asking Claude on Bedrock…';
+      $('modal').classList.add('on');
+      try { const r = await api('/api/summary'); $('modal-text').textContent = r.summary || r.text || 'No summary yet.'; }
+      catch (e) { $('modal-text').textContent = 'Error: ' + e.message; }
+    }
+
+    const isActive = (inc) => !!inc && inc.status !== 'resolved' && inc.status !== 'closed' && !inc.ended_at;
+
+    function stepText(step, contacts) {
+      if (!step) return '';
+      if (step === 'emergency_check') return 'Asking Amma if she is okay';
+      if (step === 'ambulance') return 'Ambulance called (simulated)';
+      if (step.startsWith('contact:')) {
+        const c = contacts.find((x) => x.id === step.slice(8));
+        return c ? `Calling ${c.name} (${c.relation.toLowerCase()})` : 'Calling family';
+      }
+      return step.replace(/_/g, ' ');
+    }
+
+    function renderStatus(s, contacts) {
+      const inc = s.incident;
+      const emergency = s.status === 'emergency' || isActive(inc);
+      $('status').classList.toggle('emergency', emergency);
+      $('close-btn').disabled = !isActive(inc);
+      $('fall-btn').disabled = isActive(inc);
+      if (emergency) {
+        $('st-icon').textContent = '🚨';
+        $('st-title').textContent = 'Emergency in progress';
+        $('st-sub').textContent = inc ? stepText(inc.step, contacts) : 'Alert raised';
+      } else {
+        $('st-icon').textContent = '💚';
+        $('st-title').textContent = 'Amma is OK';
+        const meds = s.medicines || [];
+        const taken = meds.filter((m) => m.status === 'taken').length;
+        const lastNote = (s.notes || []).slice(-1)[0];
+        $('st-sub').textContent = [
+          meds.length ? `Medicines: ${taken}/${meds.length} taken` : null,
+          lastNote ? `Last update ${fmtTime(lastNote.at || lastNote.time)}` : null,
+        ].filter(Boolean).join(' · ') || 'No alerts today';
+      }
+      // The timer stays visible after an incident so the demo can show "fall → help in 2:40".
+      $('st-timer').hidden = !inc;
+    }
+
+    function renderLadder(inc, contacts) {
+      const steps = [
+        { key: 'detected', n: '⚠️', t: 'Fall detected', s: 'Pendant or dashboard' },
+        { key: 'emergency_check', n: '🗣️', t: 'Ask Amma', s: '"Are you okay?" ×2' },
+        ...contacts.map((c) => ({ key: 'contact:' + c.id, n: c.relation.toLowerCase() === 'son' ? '👨' : '🏠', t: 'Call ' + c.name, s: c.relation })),
+        { key: 'ambulance', n: '🚑', t: 'Ambulance', s: '<span class="tag">SIMULATED</span>' },
+      ];
+      let idx = -1;
+      if (inc) idx = Math.max(1, steps.findIndex((st) => st.key === inc.step));
+      const active = isActive(inc);
+      $('ladder').innerHTML = steps.map((st, i) => {
+        let cls = '';
+        if (inc && i < idx) cls = 'done';
+        if (inc && i === idx) cls = active ? 'active' : 'done';
+        return `<div class="stepbox ${cls}"><div class="n">${st.n}</div><div class="t">${esc(st.t)}</div><div class="s">${st.s.includes('<span') ? st.s : esc(st.s)}</div></div>`;
+      }).join('');
+    }
+
+    function renderTimeline(inc) {
+      const el = $('timeline');
+      const rows = inc ? inc.timeline || [] : [];
+      if (!inc || inc.id !== lastIncidentId) { seenRows = 0; lastIncidentId = inc && inc.id; }
+      if (!rows.length) { el.innerHTML = '<li class="empty">No incident yet. Everything is calm.</li>'; return; }
+      el.innerHTML = rows.map((e, i) =>
+        `<li class="${seenRows && i >= seenRows ? 'new' : ''}"><time>${fmtTime(e.at || e.time)}</time><span>${esc(e.text || e.label || e.event)}${e.simulated ? ' <span class="tag">SIMULATED</span>' : ''}${e.uncertain ? ' <span class="tag">UNCERTAIN</span>' : ''}</span></li>`
+      ).join('');
+      if (rows.length > seenRows) el.scrollTop = el.scrollHeight;
+      seenRows = rows.length;
+    }
+
+    function renderSummary(s) {
+      const text = (s.incident && s.incident.summary) || s.last_summary;
+      $('summary').innerHTML = text ? esc(text) : '<span class="empty">A summary appears here after every alert.</span>';
+    }
+
+    function renderMeds(meds) {
+      if (!meds || !meds.length) { $('meds').innerHTML = '<li class="empty">No medicine logged yet.</li>'; return; }
+      $('meds').innerHTML = meds.map((m) => {
+        const st = m.status || (m.taken === true ? 'taken' : m.taken === false ? 'missed' : 'pending');
+        return `<li><span><span class="time">${esc(m.time || fmtTime(m.at))}</span>${esc(m.name || m.medicine)}</span><span class="pill ${esc(st)}">${esc(st)}</span></li>`;
+      }).join('');
+    }
+
+    function renderNotes(notes) {
+      if (!notes || !notes.length) { $('notes').innerHTML = '<li class="empty">No notes yet.</li>'; return; }
+      $('notes').innerHTML = notes.slice(-5).reverse().map((n) =>
+        `<li><time>${fmtTime(n.at || n.time)}</time><span>${esc(n.text || n.note || n)}</span></li>`
+      ).join('');
+    }
+
+    // Live call transcript, sent by Amma's / the contact's page through the HeyKoala SDK.
+    // "en" (English meaning) appears once the backend adds a Bedrock translation to each line.
+    let contactsCache = DEFAULT_CONTACTS;
+    function speakerName(sp, who) {
+      if (sp === 'agent') return 'ElderEcho';
+      if (sp === 'user') {
+        if (!who || who === 'parent') return 'Amma';
+        const c = contactsCache.find((x) => x.id === who);
+        return c ? c.name : who;
+      }
+      return sp || '';
+    }
+    function renderTranscript(t) {
+      const lines = (t && t.lines) || [];
+      const on = lines.length > 0;
+      $('transcript-card').classList.toggle('on', on);
+      if (!on) return;
+      const live = t.status === 'joined';
+      $('transcript-title').textContent = (live ? 'Live call' : 'Last call') + (t.who ? ' · ' + speakerName('user', t.who) : '') + ' · with English meaning';
+      $('transcript').innerHTML = lines.slice(-20).map((l) =>
+        `<li><div class="sp">${esc(speakerName(l.speaker, t.who))} <time>${fmtTime(l.at)}</time></div><div class="kn">${esc(l.text)}</div>${l.en && l.en !== l.text ? `<div class="en">${esc(l.en)}</div>` : ''}</li>`
+      ).join('');
+      $('transcript').scrollTop = 1e6;
+    }
+    async function refreshTranscript() {
+      try { renderTranscript(await api('/api/transcript')); } catch {}
+    }
+
+    function tickClock() {
+      const inc = incident;
+      if (!inc || !inc.started_at) return;
+      const start = toDate(inc.started_at), end = isActive(inc) ? new Date() : toDate(inc.ended_at) || new Date();
+      const secs = Math.max(0, Math.floor((end - start) / 1000));
+      $('st-clock').textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+      $('st-clock').style.color = secs >= 180 ? 'var(--alert)' : isActive(inc) ? 'var(--ink)' : 'var(--ok)';
+      $('st-clock-label').textContent = isActive(inc) ? 'since alert · target under 3:00' : 'last alert: from fall to help';
+    }
+    setInterval(tickClock, 500);
+
+    async function refresh() {
+      try {
+        const s = await api('/api/state');
+        const contacts = (s.contacts && s.contacts.length ? s.contacts : DEFAULT_CONTACTS)
+          .map((c) => ({ id: c.id || String(c.name).toLowerCase(), name: c.name, relation: c.relation || c.role || 'Contact' }));
+        incident = s.incident || null;
+        renderStatus(s, contacts); renderLadder(incident, contacts); renderTimeline(incident);
+        contactsCache = contacts;
+        renderSummary(s); renderMeds(s.medicines || s.medicine_log); renderNotes(s.notes);
+        tickClock();
+        $('live').classList.remove('down'); $('live').lastElementChild.textContent = 'Live';
+      } catch (e) {
+        $('live').classList.add('down'); $('live').lastElementChild.textContent = 'Server unreachable';
+      }
+    }
+
+    (function loop() { refresh().finally(() => setTimeout(loop, REFRESH_MS)); })();
+    (function loopT() { refreshTranscript().finally(() => setTimeout(loopT, REFRESH_MS)); })();
+  </script>
+</body>
+</html>
