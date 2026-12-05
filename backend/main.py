@@ -1241,6 +1241,27 @@ async def incident_simulate_fall():
     return {"ok": True}
 
 
+@app.post("/api/device/fall")
+async def device_fall(request: Request):
+    """Physical pendant / IoT device trigger.
+
+    Requires the ``X-Device-Secret`` request header to match the ``DEVICE_SECRET``
+    env var.  Triggers a 'pendant' escalation (distinct from the demo 'fall' source
+    so the timeline labels read 'Fall detected (pendant)' instead of '(demo trigger)').
+    """
+    if not DEVICE_SECRET:
+        raise HTTPException(503, "DEVICE_SECRET not configured — set it in .env to enable device triggers")
+    secret = request.headers.get("X-Device-Secret", "")
+    if not hmac.compare_digest(secret, DEVICE_SECRET):
+        raise HTTPException(403, "Invalid device secret")
+    if not HEYKOALA_API_KEY or not PUBLIC_BASE_URL:
+        raise HTTPException(500, "HEYKOALA_API_KEY or PUBLIC_BASE_URL not configured")
+    if _incident_running:
+        raise HTTPException(409, "Incident already in progress")
+    asyncio.create_task(_escalate("Fall detected", "pendant"))
+    return {"ok": True, "source": "pendant"}
+
+
 @app.post("/api/incident/close")
 async def incident_close():
     """Dashboard 'Close incident' button."""
