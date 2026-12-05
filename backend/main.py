@@ -72,6 +72,14 @@ def _base_config():
     }
 
 
+def _inc_step(inc, text, simulated=False):
+    """Add a step to an incident from outside the _escalate closure."""
+    at = _now()
+    inc["steps"].append({"time": at, "text": text})
+    inc["timeline"].append({"at": at, "text": text, "simulated": simulated})
+    logger.info("[%s] %s", inc["id"][:8], text)
+
+
 def _tool(name, description, call_id, path, params):
     return {
         "name": name,
@@ -138,21 +146,46 @@ def _config_for_call(call):
             })
 
     elif purpose == "emergency_check":
-        attempt  = call.get("attempt", 1)
-        lang     = p.get("language") or "kn"
+        attempt   = call.get("attempt", 1)
+        lang      = p.get("language") or "kn"
         lang_desc = "Kannada" if lang == "kn" else "English"
         lang_instr = (
             f"Start in {lang_desc}. "
             f"Always reply in the language {cn} just spoke: "
             f"if they speak English reply in English; if they speak Kannada reply in Kannada."
         )
+        family_contacts = [c for c in p["contacts"] if c["id"] != "ambulance"]
+        first_family = family_contacts[0] if family_contacts else None
+        family_desc = (
+            f"your {first_family['relation']} {first_family['name']}"
+            if first_family else "your family"
+        )
         report_tool = _tool(
             "report_status",
-            f"Report whether {cn} is okay or needs emergency help.",
+            (
+                f"Report {cn}'s status. "
+                "level: 'ok' (fine), 'concern' (problem but declined family call), "
+                "'emergency' (serious — head injury / heavy bleeding / can't move / confusion), "
+                "'ambulance' (chest pain or can't breathe — skip straight to ambulance)."
+            ),
             call_id, "report_status",
             [
-                {"name": "level",  "type": "string", "description": "ok or emergency", "required": True,  "location": "body"},
-                {"name": "reason", "type": "string", "description": f"Brief summary of what {cn} said", "required": False, "location": "body"},
+                {"name": "level",  "type": "string",
+                 "description": "ok | concern | emergency | ambulance",
+                 "required": True,  "location": "body"},
+                {"name": "reason", "type": "string",
+                 "description": f"Brief summary of what {cn} said",
+                 "required": True, "location": "body"},
+            ],
+        )
+        req_family_tool = _tool(
+            "request_family_call",
+            f"{cn} wants family called. Use this when {cn} says yes to calling {family_desc}.",
+            call_id, "request_family_call",
+            [
+                {"name": "reason", "type": "string",
+                 "description": f"What {cn} said and what happened",
+                 "required": True, "location": "body"},
             ],
         )
         if attempt == 1:
@@ -162,15 +195,32 @@ def _config_for_call(call):
             )
             cfg.update({
                 "system_prompt": (
-                    f"You are ElderEcho. Urgent wellness check on {p['name']} ({cn}), age {p['age']}. "
-                    f"{lang_instr} "
-                    f"Ask {pronoun}: are you okay? What happened? Listen carefully. "
-                    f"Then ask: do you need help? "
-                    f"When you understand {pronoun} situation, call report_status with level 'ok' or 'emergency' "
-                    f"and briefly describe what {cn} told you as the reason. Short sentences."
+                    f"You are ElderEcho. Urgent wellness check for {p['name']} ({cn}), age {p['age']}. "
+                    f"{lang_instr}\n\n"
+                    f"Ask: \"{cn}, are you okay? What happened?\" Listen carefully.\n\n"
+                    "Then act based on what you hear:\n\n"
+                    "── FINE ──\n"
+                    "They say they're okay / it was nothing / just a small slip but fine.\n"
+                    "→ Call report_status(level=\"ok\", reason=<brief summary>).\n\n"
+                    "── RED FLAGS (act immediately, never ask questions first) ──\n"
+                    "Chest pain, chest tightness, chest pressure, can't breathe:\n"
+                    "→ Call report_status(level=\"ambulance\", reason=<what they said>).\n"
+                    "Head injury, heavy bleeding, can't move a limb, confused / doesn't know where they are:\n"
+                    "→ Call report_status(level=\"emergency\", reason=<what they said>).\n\n"
+                    "── CONCERN (pain, dizziness, minor fall, feeling unwell — not a red flag) ──\n"
+                    "1. Give 1–2 short safe tips that fit — choose from:\n"
+                    "   \"Sit down slowly and rest.\"\n"
+                    "   \"Don't try to get up quickly.\"\n"
+                    "   \"Put a cold cloth on the painful area.\"\n"
+                    "   \"Take slow, deep breaths.\"\n"
+                    "   Never suggest medicines or doses. Never diagnose.\n"
+                    f"2. Ask: \"Shall I call {family_desc}?\"\n"
+                    "   Yes → call request_family_call(reason=<what they said>).\n"
+                    "   No  → call report_status(level=\"concern\", reason=<what they said>).\n\n"
+                    "Short sentences only. One question at a time."
                 ),
                 "first_message": first_msg,
-                "tools": [report_tool],
+                "tools": [report_tool, req_family_tool],
             })
         else:
             first_msg = (
@@ -179,15 +229,20 @@ def _config_for_call(call):
             )
             cfg.update({
                 "system_prompt": (
-                    f"You are ElderEcho. Second urgent check on {p['name']} ({cn}), age {p['age']}. "
-                    f"{lang_instr} "
-                    "Speak very simply. Ask if they can hear you and say anything at all. "
-                    "If they respond and seem okay, call report_status level 'ok'. "
-                    "If no clear response or they sound distressed, call report_status level 'emergency'. "
+                    f"You are ElderEcho. Second urgent check for {p['name']} ({cn}), age {p['age']}. "
+                    f"{lang_instr}\n\n"
+                    "Say: can you hear me? Say anything at all.\n\n"
+                    "If they respond and are okay → report_status(level=\"ok\", reason=<summary>).\n"
+                    "If they mention pain, dizziness, or any problem:\n"
+                    "  Red flags (chest pain / can't breathe) → report_status(level=\"ambulance\", reason=...).\n"
+                    "  Serious (head injury / bleeding / can't move / confused) → report_status(level=\"emergency\", reason=...).\n"
+                    "  Other concern → give 1 safe tip, ask \"Shall I call {family_desc}?\"\n"
+                    "    Yes → request_family_call(reason=...). No → report_status(level=\"concern\", reason=...).\n"
+                    "If no clear response → report_status(level=\"emergency\", reason=\"no response on second attempt\").\n"
                     "Very short sentences."
                 ),
                 "first_message": first_msg,
-                "tools": [report_tool],
+                "tools": [report_tool, req_family_tool],
             })
 
     elif purpose == "family_alert":
@@ -388,19 +443,41 @@ async def _escalate(reason, source):
     ]
 
     try:
-        # (a+b) Ask elder — two attempts
+        # Ask elder — up to two attempts
+        elder_verdict = None
         for attempt in (1, 2):
             inc["step"] = f"emergency_check_{attempt}"
             inc["step_at"] = _now()
             step(f"Asking {cn} ({attempt}/2)")
-            call = await _hk_start_call("parent", "emergency_check", incident_id, attempt=attempt)
-            verdict = await _wait_verdict(call["call_id"], CHECK_SECONDS)
+            ec_call = await _hk_start_call("parent", "emergency_check", incident_id, attempt=attempt)
+            verdict = await _wait_verdict(ec_call["call_id"], CHECK_SECONDS)
             if verdict == "ok":
                 resolve(f"{cn} confirmed they are okay")
                 return
+            if verdict in ("emergency", "ambulance", "concern", "family_requested"):
+                elder_verdict = verdict
+                break
             step(f"{cn} didn't answer ({attempt}/2)")
 
-        step(f"{cn} didn't respond — escalating to contacts")
+        # Act on what the elder said (or didn't say)
+        if elder_verdict == "concern":
+            # Elder declined family call; already logged by tool handler
+            resolve("concern_noted")
+            return
+        if elder_verdict == "ambulance":
+            inc["step"] = "ambulance"
+            inc["step_at"] = _now()
+            step("Red flag — calling ambulance (SIMULATED)", simulated=True)
+            try:
+                await _hk_start_call("ambulance", "ambulance", incident_id)
+            except Exception as e:
+                step(f"Ambulance call error: {e}")
+            resolve("Ambulance dispatched (simulated)")
+            return
+
+        if elder_verdict is None:
+            step(f"{cn} didn't respond — escalating to contacts")
+        # elder_verdict "emergency" or "family_requested" → fall through to contact escalation
 
         # Contact escalation: 2 attempts per contact
         skip_to_ambulance = False
@@ -503,12 +580,15 @@ async def tool_report_status(call_id: str, request: Request):
     level  = body.get("level", "")
     reason = body.get("reason", "")
     calls[call_id]["verdict"] = level
-    # Persist what the elder said for use in family/ambulance briefings
+    cn = PROFILE.get("call_name", PROFILE["name"])
     inc_id = calls[call_id].get("incident_id")
-    if inc_id and reason:
-        inc = next((i for i in incidents if i["id"] == inc_id), None)
-        if inc:
-            inc["amma_statement"] = reason  # generic key kept for backward compat
+    inc = next((i for i in incidents if i["id"] == inc_id), None) if inc_id else None
+    if inc and reason:
+        inc["amma_statement"] = reason
+        _inc_step(inc, f"{cn} said: {reason}")
+    if inc and level == "concern":
+        _inc_step(inc, "Suggested rest; asked to call family")
+        _inc_step(inc, f"{cn} declined; concern noted")
     logger.info("report_status call=%s level=%s reason=%s", call_id[:8], level, reason)
     return {"ok": True}
 
@@ -534,6 +614,29 @@ async def tool_set_language(call_id: str, request: Request):
         PROFILE["language"] = lang
         _save_profile()
         logger.info("set_language call=%s language=%s", call_id[:8], lang)
+    return {"ok": True}
+
+
+@app.post("/tools/{call_id}/request_family_call")
+async def tool_request_family_call(call_id: str, request: Request):
+    _require_tool_auth(request)
+    if call_id not in calls:
+        raise HTTPException(404, "Call not found")
+    body   = await request.json()
+    reason = body.get("reason", "")
+    cn     = PROFILE.get("call_name", PROFILE["name"])
+    inc_id = calls[call_id].get("incident_id")
+    inc    = next((i for i in incidents if i["id"] == inc_id), None) if inc_id else None
+    if inc:
+        if reason:
+            inc["amma_statement"] = reason
+            _inc_step(inc, f"{cn} said: {reason}")
+        _inc_step(inc, "Suggested rest; asked to call family")
+        family_contacts = [c for c in PROFILE["contacts"] if c["id"] != "ambulance"]
+        first_name = family_contacts[0]["name"] if family_contacts else "family"
+        _inc_step(inc, f"{cn} asked to call {first_name}")
+    calls[call_id]["verdict"] = "family_requested"
+    logger.info("request_family_call call=%s reason=%s", call_id[:8], reason)
     return {"ok": True}
 
 
