@@ -4,7 +4,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ElderEcho</title>
-  <script src="https://unpkg.com/livekit-client@2.5.5/dist/livekit-client.umd.min.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -27,8 +26,8 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 28px;
-      width: min(360px, 90vw);
+      gap: 24px;
+      width: min(380px, 92vw);
     }
 
     .title {
@@ -61,18 +60,35 @@
     #call-btn:active:not(:disabled) { transform: scale(0.97); }
     #call-btn:disabled { background: #d4a07a; cursor: not-allowed; }
 
-    #end-btn {
+    #call-controls {
+      display: none;
+      flex-direction: column;
+      gap: 12px;
+      width: 100%;
+    }
+
+    #mute-btn, #end-btn {
       width: 100%;
       padding: 14px;
       font-size: 1rem;
       font-weight: 600;
-      background: transparent;
-      color: #c0570c;
-      border: 2px solid #c0570c;
       border-radius: 14px;
       cursor: pointer;
       transition: background 0.15s;
-      display: none;
+    }
+
+    #mute-btn {
+      background: #f5ede4;
+      color: #3b2f20;
+      border: 2px solid #d4a07a;
+    }
+    #mute-btn:hover { background: #eddcc8; }
+    #mute-btn.muted { background: #fde8d8; border-color: #c0570c; color: #c0570c; }
+
+    #end-btn {
+      background: transparent;
+      color: #c0570c;
+      border: 2px solid #c0570c;
     }
     #end-btn:hover { background: #fde8d8; }
 
@@ -82,18 +98,28 @@
       min-height: 1.4em;
       color: #7a6555;
     }
-    #status.error { color: #c0392b; }
-    #status.connected { color: #27ae60; font-weight: 600; }
+    #status.error    { color: #c0392b; }
+    #status.listening { color: #27ae60; font-weight: 600; }
+    #status.thinking  { color: #2980b9; font-weight: 600; }
+    #status.speaking  { color: #8e44ad; font-weight: 600; }
 
-    .dot-anim::after {
-      content: '';
-      animation: dots 1.2s steps(3, end) infinite;
+    #transcript {
+      width: 100%;
+      max-height: 160px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
     }
-    @keyframes dots {
-      0%   { content: ''; }
-      33%  { content: '.'; }
-      66%  { content: '..'; }
-      100% { content: '...'; }
+
+    .transcript-line {
+      font-size: 0.85rem;
+      line-height: 1.4;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: #f5ede4;
+      color: #3b2f20;
+      word-break: break-word;
     }
   </style>
 </head>
@@ -102,29 +128,64 @@
     <div class="title">ElderEcho</div>
     <div class="subtitle">ಅಮ್ಮನೊಂದಿಗೆ ಮಾತನಾಡಿ<br><small>Talk with Amma</small></div>
 
-    <button id="call-btn" onclick="startCall()">📞 Start</button>
-    <button id="end-btn" onclick="endCall()">End Call</button>
+    <button id="call-btn">📞 Start</button>
+
+    <div id="call-controls">
+      <button id="mute-btn">🎙 Mute</button>
+      <button id="end-btn">End Call</button>
+    </div>
 
     <div id="status"></div>
+    <div id="transcript"></div>
   </div>
 
-  <script>
-    const { Room, RoomEvent, Track } = LivekitClient;
+  <script type="module">
+    import { HeyKoalaCall } from "https://cdn.jsdelivr.net/npm/@heykoalaai/client/+esm";
 
-    let room = null;
+    let call = null;
+    let muted = false;
+
+    const callBtn     = document.getElementById('call-btn');
+    const controls    = document.getElementById('call-controls');
+    const muteBtn     = document.getElementById('mute-btn');
+    const endBtn      = document.getElementById('end-btn');
+    const statusEl    = document.getElementById('status');
+    const transcriptEl = document.getElementById('transcript');
+
+    const STATUS_LABEL = {
+      connecting: 'Connecting…',
+      listening:  'Listening…',
+      thinking:   'Thinking…',
+      speaking:   'Speaking…',
+      ended:      'Call ended.',
+    };
 
     function setStatus(msg, cls) {
-      const el = document.getElementById('status');
-      el.textContent = msg;
-      el.className = cls || '';
+      statusEl.textContent = msg;
+      statusEl.className = cls || '';
     }
 
-    async function startCall() {
-      const callBtn = document.getElementById('call-btn');
-      const endBtn = document.getElementById('end-btn');
+    function appendTranscript(speaker, text) {
+      const line = document.createElement('div');
+      line.className = 'transcript-line';
+      line.textContent = `${speaker}: ${text}`;
+      transcriptEl.appendChild(line);
+      transcriptEl.scrollTop = transcriptEl.scrollHeight;
+    }
 
+    function resetToIdle() {
+      callBtn.disabled = false;
+      controls.style.display = 'none';
+      muteBtn.textContent = '🎙 Mute';
+      muteBtn.classList.remove('muted');
+      muted = false;
+      call = null;
+    }
+
+    callBtn.addEventListener('click', async () => {
       callBtn.disabled = true;
       setStatus('Connecting…');
+      transcriptEl.innerHTML = '';
 
       try {
         const res = await fetch('/api/call/start', { method: 'POST' });
@@ -132,55 +193,44 @@
           const err = await res.json().catch(() => ({}));
           throw new Error(err.detail || `HTTP ${res.status}`);
         }
-        const { token, livekit_url } = await res.json();
+        const { token } = await res.json();
 
-        if (!livekit_url) throw new Error('LIVEKIT_URL not configured on server');
+        call = new HeyKoalaCall();
 
-        room = new Room({
-          adaptiveStream: true,
-          dynacast: true,
+        call.on('status', (s) => {
+          setStatus(STATUS_LABEL[s] ?? s, s === 'connecting' ? '' : s);
+          if (s === 'ended') resetToIdle();
         });
 
-        room.on(RoomEvent.TrackSubscribed, (track) => {
-          if (track.kind === Track.Kind.Audio) {
-            const el = track.attach();
-            el.autoplay = true;
-            document.body.appendChild(el);
-          }
+        call.on('transcript', (t) => {
+          if (t.final) appendTranscript(t.speaker, t.text);
         });
 
-        room.on(RoomEvent.TrackUnsubscribed, (track) => {
-          track.detach().forEach(el => el.remove());
+        call.on('error', (e) => {
+          setStatus(`Error ${e.code}: ${e.message}`, 'error');
+          resetToIdle();
         });
 
-        room.on(RoomEvent.Disconnected, () => {
-          setStatus('Call ended.');
-          callBtn.disabled = false;
-          endBtn.style.display = 'none';
-        });
-
-        await room.connect(livekit_url, token);
-        await room.localParticipant.setMicrophoneEnabled(true);
-
-        setStatus('Connected — talking with Amma', 'connected');
-        endBtn.style.display = 'block';
+        await call.start({ token });
+        controls.style.display = 'flex';
 
       } catch (e) {
         setStatus('Error: ' + e.message, 'error');
         callBtn.disabled = false;
-        if (room) { room.disconnect(); room = null; }
       }
-    }
+    });
 
-    async function endCall() {
-      if (room) {
-        await room.disconnect();
-        room = null;
-      }
-      document.getElementById('end-btn').style.display = 'none';
-      document.getElementById('call-btn').disabled = false;
-      setStatus('Call ended.');
-    }
+    muteBtn.addEventListener('click', () => {
+      if (!call) return;
+      call.toggleMute();
+      muted = !muted;
+      muteBtn.textContent = muted ? '🔇 Unmute' : '🎙 Mute';
+      muteBtn.classList.toggle('muted', muted);
+    });
+
+    endBtn.addEventListener('click', () => {
+      if (call) call.end();
+    });
   </script>
 </body>
 </html>

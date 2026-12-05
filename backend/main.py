@@ -16,7 +16,6 @@ logger = logging.getLogger(__name__)
 HEYKOALA_BASE_URL = os.getenv("HEYKOALA_BASE_URL", "").rstrip("/")
 HEYKOALA_API_KEY = os.getenv("HEYKOALA_API_KEY", "")
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
-LIVEKIT_URL = os.getenv("LIVEKIT_URL", "")
 
 app = FastAPI(title="ElderEcho")
 
@@ -36,6 +35,9 @@ async def start_call():
         "participant_identity": "parent",
         "metadata": {"call_id": call_id},
         "webhook_url": webhook_url,
+        "noise_cancellation": True,
+        "noise_cancellation_provider": "krisp_viva",
+        "noise_cancellation_level": 75,
     }
 
     async with httpx.AsyncClient(timeout=30) as client:
@@ -50,7 +52,6 @@ async def start_call():
     return {
         "token": data["token"],
         "room_name": data["room_name"],
-        "livekit_url": LIVEKIT_URL,
     }
 
 
@@ -60,6 +61,8 @@ async def voice_config(request: Request):
     logger.info("voice/config webhook: %s", body)
 
     return {
+        "model_type": "standard",
+        "uninterruptible_greeting": False,
         "system_prompt": (
             "You are ElderEcho, a warm companion for an elderly woman you call Amma. "
             "Speak simple Kannada by default; if she speaks English, reply in English. "
@@ -81,11 +84,27 @@ async def voice_config(request: Request):
             "provider": "sarvam",
             "config": {
                 "model": "bulbul:v4-flash",
-                "voice": "chaitra_kn_conversation",
-                "language": "kn-IN",
+                "target_language_code": "kn-IN",
+                "speaker": "chaitra_kn_conversation",
             },
         },
+        "call_event_webhook": {
+            "webhook_url": f"{PUBLIC_BASE_URL}/voice/events",
+            "call_events": [
+                "room_started",
+                "room_finished",
+                "participant_joined",
+                "participant_left",
+            ],
+        },
     }
+
+
+@app.post("/voice/events")
+async def voice_events(request: Request):
+    body = await request.json()
+    logger.info("voice/events webhook: %s", body)
+    return {"ok": True}
 
 
 app.mount(
