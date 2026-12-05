@@ -1,15 +1,36 @@
 {
   "name": "Shantha Rao",
   "call_name": "Amma",
+  "gender": "female",
+  "language": null,
   "age": 72,
   "address": "Kadri, Mangaluru",
-  "conditions": ["hypertension (BP)", "diabetes"],
+  "conditions": [
+    "hypertension (BP)",
+    "diabetes"
+  ],
   "allergies": [],
   "medicine": "Amlodipine 5mg at 8:00",
   "contacts": [
-    {"id": "ravi",      "name": "Ravi",   "relation": "son",       "city": "Mangaluru"},
-    {"id": "suresh",    "name": "Suresh", "relation": "neighbour", "city": "Mangaluru"},
-    {"id": "priya",     "name": "Priya",  "relation": "daughter",  "city": "Bengaluru"},
-    {"id": "ambulance", "name": "Ambulance", "relation": "ambulance"}
+    {
+      "id": "ravi",
+      "name": "Ravi",
+      "relation": "son"
+    },
+    {
+      "id": "priya",
+      "name": "Priya",
+      "relation": "daughter"
+    },
+    {
+      "id": "suresh",
+      "name": "Suresh",
+      "relation": "neighbour"
+    },
+    {
+      "id": "ambulance",
+      "name": "Ambulance",
+      "relation": "ambulance"
+    }
   ]
 }

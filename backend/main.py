@@ -23,11 +23,17 @@ PUBLIC_BASE_URL    = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 TOOL_SECRET        = os.getenv("TOOL_SECRET", "elderecho-secret-123")
 CHECK_SECONDS      = int(os.getenv("CHECK_SECONDS", "25"))
-RING_SECONDS       = int(os.getenv("RING_SECONDS", "15"))
+RING_SECONDS       = int(os.getenv("RING_SECONDS", "30"))
 
 # ── profile ───────────────────────────────────────────────────────────────────
-with open(Path(__file__).parent / "profile.json") as _f:
+with open(Path(__file__).parent / "profile.json", encoding="utf-8") as _f:
     PROFILE = json.load(_f)
+
+_PROFILE_PATH = Path(__file__).parent / "profile.json"
+
+def _save_profile():
+    with open(_PROFILE_PATH, "w", encoding="utf-8") as _f:
+        json.dump(PROFILE, _f, indent=2, ensure_ascii=False)
 
 # ── in-memory state ───────────────────────────────────────────────────────────
 calls: dict = {}     # call_id → record
@@ -53,7 +59,7 @@ def _base_config():
         "thinking_sound": False,
         "stt_config": {
             "provider": "sarvam",
-            "config": {"model": "saarika:v2.5", "language": "kn-IN"},
+            "config": {"model": "saarika:v2.5", "language": "unknown"},
         },
         "llm_config": {
             "provider": "openrouter",
@@ -78,77 +84,131 @@ def _tool(name, description, call_id, path, params):
 
 
 def _config_for_call(call):
-    purpose  = call.get("purpose", "checkin")
-    call_id  = call["call_id"]
-    p        = PROFILE
-    cfg      = _base_config()
+    purpose   = call.get("purpose", "checkin")
+    call_id   = call["call_id"]
+    p         = PROFILE
+    cfg       = _base_config()
+    cn        = p.get("call_name", p["name"])           # e.g. "Amma" or "Appa"
+    gender    = p.get("gender", "female")
+    pronoun   = "her" if gender == "female" else "him"
+    they_are  = "she is" if gender == "female" else "he is"
+    elder_desc = "elderly woman" if gender == "female" else "elderly man"
 
     if purpose == "checkin":
-        cfg.update({
-            "system_prompt": (
-                "You are ElderEcho, a warm companion for an elderly woman you call Amma. "
-                "Speak simple Kannada by default; if she speaks English, reply in English. "
-                "Short sentences, one question at a time."
-            ),
-            "first_message": "ನಮಸ್ಕಾರ ಅಮ್ಮಾ, ಹೇಗಿದ್ದೀರಾ?",
-        })
+        lang = p.get("language")  # None → first time; "kn" or "en" → known preference
+        lang_desc = "Kannada" if lang == "kn" else "English" if lang == "en" else "Kannada"
+        lang_instr = (
+            f"Start in {lang_desc}. "
+            f"Always reply in the language {cn} just spoke: "
+            f"if they speak English reply in English; if they speak Kannada reply in Kannada. "
+            "Switch back naturally when they switch."
+        )
+        if lang is None:
+            set_lang_tool = _tool(
+                "set_language",
+                "Save the elder's preferred language.",
+                call_id, "set_language",
+                [{"name": "language", "type": "string",
+                  "description": "kn for Kannada, en for English",
+                  "required": True, "location": "body"}],
+            )
+            cfg.update({
+                "system_prompt": (
+                    f"You are ElderEcho, a warm companion for an {elder_desc} you call {cn}. "
+                    f"Ask {cn} whether they prefer Kannada or English. "
+                    "When they answer, call set_language with 'kn' or 'en'. "
+                    "Then continue the conversation in their chosen language. "
+                    "Short sentences, one question at a time."
+                ),
+                "first_message": f"ನಮಸ್ಕಾರ {cn}! ಕನ್ನಡದಲ್ಲಿ ಮಾತನಾಡೋಣವಾ, or shall we speak in English?",
+                "tools": [set_lang_tool],
+            })
+        else:
+            first_msg = (
+                f"ನಮಸ್ಕಾರ {cn}, ಹೇಗಿದ್ದೀರಾ?" if lang == "kn"
+                else f"Hello {cn}, how are you today?"
+            )
+            cfg.update({
+                "system_prompt": (
+                    f"You are ElderEcho, a warm companion for an {elder_desc} you call {cn}. "
+                    f"{lang_instr} "
+                    "Short sentences, one question at a time."
+                ),
+                "first_message": first_msg,
+            })
 
     elif purpose == "emergency_check":
-        attempt = call.get("attempt", 1)
+        attempt  = call.get("attempt", 1)
+        lang     = p.get("language") or "kn"
+        lang_desc = "Kannada" if lang == "kn" else "English"
+        lang_instr = (
+            f"Start in {lang_desc}. "
+            f"Always reply in the language {cn} just spoke: "
+            f"if they speak English reply in English; if they speak Kannada reply in Kannada."
+        )
         report_tool = _tool(
             "report_status",
-            "Report whether Amma is okay or needs emergency help.",
+            f"Report whether {cn} is okay or needs emergency help.",
             call_id, "report_status",
             [
                 {"name": "level",  "type": "string", "description": "ok or emergency", "required": True,  "location": "body"},
-                {"name": "reason", "type": "string", "description": "Brief summary of what she said", "required": False, "location": "body"},
+                {"name": "reason", "type": "string", "description": f"Brief summary of what {cn} said", "required": False, "location": "body"},
             ],
         )
         if attempt == 1:
+            first_msg = (
+                f"{cn}, ನೀವು ಸರಿ ಇದ್ದೀರಾ? ಏನಾಯಿತು?" if lang == "kn"
+                else f"{cn}, are you okay? What happened?"
+            )
             cfg.update({
                 "system_prompt": (
-                    f"You are ElderEcho. Urgent wellness check on {p['name']} (Amma), age {p['age']}. "
-                    "Ask her: 'Are you okay? What happened?' Listen carefully. "
-                    "Then ask: 'Do you need help?' "
-                    "When you understand her situation, call report_status with level 'ok' or 'emergency' "
-                    "and briefly describe what she told you as the reason. "
-                    "Speak only Kannada. Short sentences."
+                    f"You are ElderEcho. Urgent wellness check on {p['name']} ({cn}), age {p['age']}. "
+                    f"{lang_instr} "
+                    f"Ask {pronoun}: are you okay? What happened? Listen carefully. "
+                    f"Then ask: do you need help? "
+                    f"When you understand {pronoun} situation, call report_status with level 'ok' or 'emergency' "
+                    f"and briefly describe what {cn} told you as the reason. Short sentences."
                 ),
-                "first_message": "ಅಮ್ಮಾ, ನೀವು ಸರಿ ಇದ್ದೀರಾ? ಏನಾಯಿತು?",
+                "first_message": first_msg,
                 "tools": [report_tool],
             })
         else:
+            first_msg = (
+                f"{cn}, ನನ್ನ ಮಾತು ಕೇಳಿಸುತ್ತಿದೆಯೇ? ಏನಾದರೂ ಹೇಳಿ." if lang == "kn"
+                else f"{cn}, can you hear me? Say anything at all."
+            )
             cfg.update({
                 "system_prompt": (
-                    f"You are ElderEcho. Second urgent check on {p['name']} (Amma), age {p['age']}. "
-                    "Speak very simply. Ask if she can hear you and say anything at all. "
-                    "If she responds and seems okay, call report_status level 'ok'. "
-                    "If no clear response or she sounds distressed, call report_status level 'emergency'. "
-                    "Speak only Kannada. Very short sentences."
+                    f"You are ElderEcho. Second urgent check on {p['name']} ({cn}), age {p['age']}. "
+                    f"{lang_instr} "
+                    "Speak very simply. Ask if they can hear you and say anything at all. "
+                    "If they respond and seem okay, call report_status level 'ok'. "
+                    "If no clear response or they sound distressed, call report_status level 'emergency'. "
+                    "Very short sentences."
                 ),
-                "first_message": "ಅಮ್ಮಾ, ನನ್ನ ಮಾತು ಕೇಳಿಸುತ್ತಿದೆಯೇ? ಏನಾದರೂ ಹೇಳಿ.",
+                "first_message": first_msg,
                 "tools": [report_tool],
             })
 
     elif purpose == "family_alert":
-        incident = next((i for i in incidents if i["id"] == call.get("incident_id")), None)
-        reason   = incident["reason"] if incident else "An incident"
-        contact  = next((c for c in p["contacts"] if c["id"] == call.get("target")), {})
-        relation = contact.get("relation", "family member")
-        amma_stmt = (incident or {}).get("amma_statement", "")
-        amma_part = f" Amma said: '{amma_stmt}'." if amma_stmt else ""
+        incident  = next((i for i in incidents if i["id"] == call.get("incident_id")), None)
+        reason    = incident["reason"] if incident else "An incident"
+        contact   = next((c for c in p["contacts"] if c["id"] == call.get("target")), {})
+        relation  = contact.get("relation", "family member")
+        elder_stmt = (incident or {}).get("amma_statement", "")
+        stmt_part  = f" {cn} said: '{elder_stmt}'." if elder_stmt else ""
         cfg.update({
             "system_prompt": (
                 "You are ElderEcho, a home safety assistant. Speak English. "
-                f"{reason} has been detected for {p['name']} (Amma), age {p['age']}, "
-                f"at {p['address']}.{amma_part} "
+                f"{reason} has been detected for {p['name']} ({cn}), age {p['age']}, "
+                f"at {p['address']}.{stmt_part} "
                 "Explain what happened in 2 sentences. "
                 "Then ask: 'Are you able to come help, or should I call an ambulance?' "
                 "When you have a clear answer, call record_decision."
             ),
             "first_message": (
                 f"Hello, this is ElderEcho calling about {p['name']}, your {relation}. "
-                f"{reason} has been detected.{amma_part} "
+                f"{reason} has been detected.{stmt_part} "
                 "Are you able to come, or should I call an ambulance?"
             ),
             "tools": [_tool(
@@ -162,11 +222,11 @@ def _config_for_call(call):
         })
 
     elif purpose == "ambulance":
-        incident  = next((i for i in incidents if i["id"] == call.get("incident_id")), None)
-        reason    = incident["reason"] if incident else "An incident"
-        allergies = ", ".join(p["allergies"]) if p["allergies"] else "none"
-        amma_stmt = (incident or {}).get("amma_statement", "")
-        amma_part = f" Amma reported: '{amma_stmt}'." if amma_stmt else ""
+        incident   = next((i for i in incidents if i["id"] == call.get("incident_id")), None)
+        reason     = incident["reason"] if incident else "An incident"
+        allergies  = ", ".join(p["allergies"]) if p["allergies"] else "none"
+        elder_stmt = (incident or {}).get("amma_statement", "")
+        stmt_part  = f" {cn} reported: '{elder_stmt}'." if elder_stmt else ""
         cfg.update({
             "system_prompt": (
                 "You are ElderEcho. SIMULATED AMBULANCE CALL — not a real dispatch. "
@@ -175,7 +235,7 @@ def _config_for_call(call):
             "first_message": (
                 f"SIMULATED AMBULANCE DISPATCH. "
                 f"Patient: {p['name']}. Age: {p['age']}. Address: {p['address']}. "
-                f"Situation: {reason}.{amma_part} "
+                f"Situation: {reason}.{stmt_part} "
                 f"Medical conditions: {', '.join(p['conditions'])}. "
                 f"Current medication: {p['medicine']}. "
                 f"Allergies: {allergies}. "
@@ -317,44 +377,40 @@ async def _escalate(reason, source):
         )
         step(f"Resolved: {outcome}")
 
+    cn = PROFILE.get("call_name", PROFILE["name"])
     step(f"Fall detected (source={source})")
 
-    # Contact call sequence: (id, display_name, max_attempts)
+    # Build contact sequence from profile order; every contact gets 2 attempts
     CONTACT_SEQUENCE = [
-        ("ravi",   "Ravi",   2),
-        ("suresh", "Suresh", 1),
-        ("priya",  "Priya",  1),
+        (c["id"], c["name"])
+        for c in PROFILE["contacts"]
+        if c["id"] != "ambulance"
     ]
 
     try:
-        # (a+b) Ask Amma — two attempts
+        # (a+b) Ask elder — two attempts
         for attempt in (1, 2):
             inc["step"] = f"emergency_check_{attempt}"
             inc["step_at"] = _now()
-            step(f"Asking Amma (attempt {attempt}/2)")
+            step(f"Asking {cn} ({attempt}/2)")
             call = await _hk_start_call("parent", "emergency_check", incident_id, attempt=attempt)
             verdict = await _wait_verdict(call["call_id"], CHECK_SECONDS)
             if verdict == "ok":
-                resolve("Amma confirmed she is okay")
+                resolve(f"{cn} confirmed they are okay")
                 return
-            if attempt == 1:
-                step("Amma didn't answer clearly (attempt 1)")
-            else:
-                step("Amma didn't answer clearly — escalating to contacts")
+            step(f"{cn} didn't answer ({attempt}/2)")
 
-        # (c-e) Contact escalation
+        step(f"{cn} didn't respond — escalating to contacts")
+
+        # Contact escalation: 2 attempts per contact
         skip_to_ambulance = False
-        for cid, cname, max_attempts in CONTACT_SEQUENCE:
+        for cid, cname in CONTACT_SEQUENCE:
             if skip_to_ambulance:
                 break
-            for attempt in range(1, max_attempts + 1):
+            for attempt in (1, 2):
                 inc["step"] = f"contact:{cid}:{attempt}"
                 inc["step_at"] = _now()
-                label = (
-                    f"Calling {cname} (attempt {attempt}/{max_attempts})"
-                    if max_attempts > 1 else f"Calling {cname}"
-                )
-                step(label)
+                step(f"Calling {cname} ({attempt}/2)")
                 try:
                     call = await _hk_start_call(cid, "family_alert", incident_id, attempt=attempt)
                     decision = await _wait_decision(call["call_id"], RING_SECONDS)
@@ -369,10 +425,7 @@ async def _escalate(reason, source):
                         resolve(f"{cname} handled the situation")
                         return
                     else:
-                        no_ans = f"{cname} didn't answer"
-                        if max_attempts > 1 and attempt < max_attempts:
-                            no_ans += f" (attempt {attempt})"
-                        step(no_ans)
+                        step(f"{cname} didn't answer")
                 except Exception as e:
                     step(f"Alert {cname} error: {e}")
 
@@ -450,12 +503,12 @@ async def tool_report_status(call_id: str, request: Request):
     level  = body.get("level", "")
     reason = body.get("reason", "")
     calls[call_id]["verdict"] = level
-    # Persist what Amma said for use in family/ambulance briefings
+    # Persist what the elder said for use in family/ambulance briefings
     inc_id = calls[call_id].get("incident_id")
     if inc_id and reason:
         inc = next((i for i in incidents if i["id"] == inc_id), None)
         if inc:
-            inc["amma_statement"] = reason
+            inc["amma_statement"] = reason  # generic key kept for backward compat
     logger.info("report_status call=%s level=%s reason=%s", call_id[:8], level, reason)
     return {"ok": True}
 
@@ -470,6 +523,36 @@ async def tool_record_decision(call_id: str, request: Request):
     calls[call_id]["decision"] = decision
     logger.info("record_decision call=%s decision=%s", call_id[:8], decision)
     return {"ok": True}
+
+
+@app.post("/tools/{call_id}/set_language")
+async def tool_set_language(call_id: str, request: Request):
+    _require_tool_auth(request)
+    body = await request.json()
+    lang = body.get("language", "")
+    if lang in ("kn", "en"):
+        PROFILE["language"] = lang
+        _save_profile()
+        logger.info("set_language call=%s language=%s", call_id[:8], lang)
+    return {"ok": True}
+
+
+# ── language preference ────────────────────────────────────────────────────────
+
+@app.get("/api/language")
+async def get_language():
+    return {"language": PROFILE.get("language")}
+
+
+@app.post("/api/language")
+async def set_language_api(request: Request):
+    body = await request.json()
+    lang = body.get("language", "")
+    if lang not in ("kn", "en"):
+        raise HTTPException(400, "language must be 'kn' or 'en'")
+    PROFILE["language"] = lang
+    _save_profile()
+    return {"ok": True, "language": lang}
 
 
 # ── call lifecycle ────────────────────────────────────────────────────────────

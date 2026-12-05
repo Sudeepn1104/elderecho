@@ -228,35 +228,37 @@
 
     const isActive = (inc) => !!inc && inc.status !== 'resolved' && inc.status !== 'closed' && !inc.ended_at;
 
-    const LADDER = [
-      { key: 'detected',          n: '⚠️',  t: 'Fall detected',  s: 'Pendant or dashboard' },
-      { key: 'emergency_check_1', n: '🗣️',  t: 'Ask Amma',       s: 'Attempt 1 of 2' },
-      { key: 'emergency_check_2', n: '🗣️',  t: 'Ask Amma',       s: 'Attempt 2 of 2' },
-      { key: 'contact:ravi:1',    n: '👨',  t: 'Call Ravi',      s: 'Son · attempt 1 of 2' },
-      { key: 'contact:ravi:2',    n: '👨',  t: 'Call Ravi',      s: 'Son · attempt 2 of 2' },
-      { key: 'contact:suresh:1',  n: '🏠',  t: 'Call Suresh',    s: 'Neighbour' },
-      { key: 'contact:priya:1',   n: '👩',  t: 'Call Priya',     s: 'Daughter' },
-      { key: 'ambulance',         n: '🚑',  t: 'Ambulance',      s: '<span class="tag">SIMULATED</span>' },
-    ];
+    const RELATION_ICON = { son: '👨', daughter: '👩', neighbour: '🏠', neighbor: '🏠' };
 
-    function stepText(step, contacts) {
+    function buildLadder(callName, contacts) {
+      const rows = [
+        { key: 'detected',          n: '⚠️', t: 'Fall detected',      s: 'Pendant or dashboard' },
+        { key: 'emergency_check_1', n: '🗣️', t: `Ask ${callName}`,    s: '1 of 2' },
+        { key: 'emergency_check_2', n: '🗣️', t: `Ask ${callName}`,    s: '2 of 2' },
+      ];
+      contacts.forEach((c) => {
+        const icon = RELATION_ICON[c.relation.toLowerCase()] || '👤';
+        rows.push({ key: `contact:${c.id}:1`, n: icon, t: `Call ${c.name}`, s: '1 of 2' });
+        rows.push({ key: `contact:${c.id}:2`, n: icon, t: `Call ${c.name}`, s: '2 of 2' });
+      });
+      rows.push({ key: 'ambulance', n: '🚑', t: 'Ambulance', s: '<span class="tag">SIMULATED</span>' });
+      return rows;
+    }
+
+    function stepText(step, contacts, callName) {
       if (!step) return '';
-      if (step === 'emergency_check_1' || step === 'emergency_check') return 'Asking Amma if she is okay (attempt 1)';
-      if (step === 'emergency_check_2') return 'Asking Amma if she is okay (attempt 2)';
+      if (step === 'emergency_check_1' || step === 'emergency_check') return `Asking ${callName} (1/2)`;
+      if (step === 'emergency_check_2') return `Asking ${callName} (2/2)`;
       if (step === 'ambulance') return 'Ambulance called (simulated)';
       const m = step.match(/^contact:(\w+):(\d+)$/);
       if (m) {
         const c = contacts.find((x) => x.id === m[1]);
-        return c ? `Calling ${c.name} (attempt ${m[2]})` : `Calling ${m[1]}`;
-      }
-      if (step.startsWith('contact:')) {
-        const c = contacts.find((x) => x.id === step.slice(8));
-        return c ? `Calling ${c.name} (${c.relation.toLowerCase()})` : 'Calling family';
+        return c ? `Calling ${c.name} (${m[2]}/2)` : `Calling ${m[1]}`;
       }
       return step.replace(/_/g, ' ');
     }
 
-    function renderStatus(s, contacts) {
+    function renderStatus(s, contacts, callName) {
       const inc = s.incident;
       const emergency = s.status === 'emergency' || isActive(inc);
       $('status').classList.toggle('emergency', emergency);
@@ -265,10 +267,10 @@
       if (emergency) {
         $('st-icon').textContent = '🚨';
         $('st-title').textContent = 'Emergency in progress';
-        $('st-sub').textContent = inc ? stepText(inc.step, contacts) : 'Alert raised';
+        $('st-sub').textContent = inc ? stepText(inc.step, contacts, callName) : 'Alert raised';
       } else {
         $('st-icon').textContent = '💚';
-        $('st-title').textContent = 'Amma is OK';
+        $('st-title').textContent = `${callName} is OK`;
         const meds = s.medicines || [];
         const taken = meds.filter((m) => m.status === 'taken').length;
         const lastNote = (s.notes || []).slice(-1)[0];
@@ -277,15 +279,14 @@
           lastNote ? `Last update ${fmtTime(lastNote.at || lastNote.time)}` : null,
         ].filter(Boolean).join(' · ') || 'No alerts today';
       }
-      // The timer stays visible after an incident so the demo can show "fall → help in 2:40".
       $('st-timer').hidden = !inc;
     }
 
-    function renderLadder(inc) {
+    function renderLadder(inc, ladder) {
       let idx = -1;
-      if (inc) idx = Math.max(1, LADDER.findIndex((st) => st.key === inc.step));
+      if (inc) idx = Math.max(1, ladder.findIndex((st) => st.key === inc.step));
       const active = isActive(inc);
-      $('ladder').innerHTML = LADDER.map((st, i) => {
+      $('ladder').innerHTML = ladder.map((st, i) => {
         let cls = '';
         if (inc && i < idx) cls = 'done';
         if (inc && i === idx) cls = active ? 'active' : 'done';
@@ -328,10 +329,11 @@
     // Live call transcript, sent by Amma's / the contact's page through the HeyKoala SDK.
     // "en" (English meaning) appears once the backend adds a Bedrock translation to each line.
     let contactsCache = DEFAULT_CONTACTS;
+    let callNameCache = 'Elder';
     function speakerName(sp, who) {
       if (sp === 'agent') return 'ElderEcho';
       if (sp === 'user') {
-        if (!who || who === 'parent') return 'Amma';
+        if (!who || who === 'parent') return callNameCache;
         const c = contactsCache.find((x) => x.id === who);
         return c ? c.name : who;
       }
@@ -370,7 +372,9 @@
         const contacts = (s.contacts && s.contacts.length ? s.contacts : DEFAULT_CONTACTS)
           .map((c) => ({ id: c.id || String(c.name).toLowerCase(), name: c.name, relation: c.relation || c.role || 'Contact' }));
         incident = s.incident || null;
-        renderStatus(s, contacts); renderLadder(incident); renderTimeline(incident);
+        const callName = (s.profile && s.profile.call_name) || 'Elder';
+        callNameCache = callName;
+        renderStatus(s, contacts, callName); renderLadder(incident, buildLadder(callName, contacts)); renderTimeline(incident);
         contactsCache = contacts;
         renderSummary(s); renderMeds(s.medicines || s.medicine_log); renderNotes(s.notes);
         tickClock();

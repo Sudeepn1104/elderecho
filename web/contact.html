@@ -64,12 +64,12 @@
   <div class="wrap">
     <div class="who" id="who"></div>
 
-    <div id="idle"><div class="logo">ElderEcho</div>No alerts. We'll ring this page if Amma needs help.</div>
+    <div id="idle"><div class="logo">ElderEcho</div><span id="idle-text">No alerts. We'll ring this page if the elder needs help.</span></div>
 
     <div id="ring">
-      <div class="avatar">👵</div>
-      <div class="caller">ElderEcho · Amma</div>
-      <div class="reason" id="ring-reason">Amma may have fallen and is not answering.</div>
+      <div class="avatar" id="ring-avatar">👤</div>
+      <div class="caller" id="ring-caller">ElderEcho</div>
+      <div class="reason" id="ring-reason">The elder may have fallen and is not answering.</div>
       <div class="row">
         <div><button class="round decline" onclick="decline()" aria-label="Decline">✕</button><div class="round-label">Decline</div></div>
         <div><button class="round accept" onclick="answer()" aria-label="Answer">📞</button><div class="round-label">Answer</div></div>
@@ -77,11 +77,11 @@
     </div>
 
     <div id="act">
-      <div class="alert" id="act-alert">Amma may have fallen and is not answering.<small id="act-since"></small></div>
+      <div class="alert" id="act-alert"><span id="act-alert-text">The elder may have fallen and is not answering.</span><small id="act-since"></small></div>
       <div class="tl" id="tl"></div>
       <button class="btn b-amb" onclick="decide('call_ambulance')">🚑 Call ambulance<small>Simulated in this demo</small></button>
       <button class="btn b-go" onclick="decide('coming')">🏃 I'm going</button>
-      <button class="btn b-fine" onclick="decide('handled')">✅ She's fine</button>
+      <button class="btn b-fine" onclick="decide('handled')">✅ They're fine</button>
       <button class="btn" id="hangup" onclick="hangup()" hidden style="background:#374151">Hang up voice</button>
     </div>
 
@@ -94,6 +94,28 @@
     const who = (new URLSearchParams(location.search).get('who') || 'ravi').toLowerCase();
     const $ = (id) => document.getElementById(id);
     let contact = DEFAULT_CONTACTS.find((c) => c.id === who) || { id: who, name: who, relation: 'Contact' };
+    let elderName = 'the elder';
+    let elderAvatar = '👤';
+
+    async function initCallName() {
+      try {
+        const s = await api('/api/state');
+        const cn = (s.profile && s.profile.call_name) || null;
+        const gender = (s.profile && s.profile.gender) || 'unknown';
+        if (cn) {
+          elderName = cn;
+          elderAvatar = gender === 'female' ? '👵' : gender === 'male' ? '👴' : '👤';
+          $('idle-text').textContent = `No alerts. We'll ring this page if ${cn} needs help.`;
+          $('ring-avatar').textContent = elderAvatar;
+          $('ring-caller').textContent = `ElderEcho · ${cn}`;
+          $('act-alert-text').textContent = `${cn} may have fallen and is not answering.`;
+        }
+        if (s.contacts) {
+          const c = s.contacts.find((x) => x.id === who);
+          if (c && c.name !== contact.name) { contact = c; showWho(); }
+        }
+      } catch {}
+    }
 
     let call = null;          // the call ringing or answered on this page
     let answered = null;      // id of the call we answered
@@ -204,7 +226,7 @@
           $('tl').style.display = (inc.timeline || []).length ? '' : 'none';
           $('tl').scrollTop = 1e6;
           if (answered && inc.status === 'resolved') {
-            $('done-text').textContent = inc.summary || s.last_summary || 'Amma is safe.';
+            $('done-text').textContent = inc.summary || s.last_summary || `${elderName} is safe.`;
             show('done');
             leaveVoice();
           }
@@ -221,7 +243,7 @@
           call = r.call;
           incidentId = (call.context && call.context.incident_id) || incidentId;
           if (isNew) {
-            const msg = (call.context && call.context.message) || (call.purpose === 'family_message' ? 'Amma would like to talk to you.' : 'Amma may need help.');
+            const msg = (call.context && call.context.message) || (call.purpose === 'family_message' ? `${elderName} would like to talk to you.` : `${elderName} may need help.`);
             $('ring-reason').textContent = msg;
             $('act-alert').firstChild.textContent = msg;
           }
@@ -240,6 +262,7 @@
       }
     }
     show('idle');
+    initCallName();
     poll();
   </script>
 </body>

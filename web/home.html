@@ -125,12 +125,37 @@
       color: #a07050;
       font-style: italic;
     }
+
+    #lang-toggle {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: -8px;
+    }
+    .lang-btn {
+      background: none;
+      border: none;
+      cursor: pointer;
+      font-size: 0.9rem;
+      color: #b08060;
+      padding: 2px 6px;
+      border-radius: 6px;
+      transition: background 0.1s;
+    }
+    .lang-btn:hover { background: #f5ede4; }
+    .lang-btn.active { color: #c0570c; font-weight: 700; text-decoration: underline; }
+    .lang-sep { color: #d4b094; font-size: 0.9rem; }
   </style>
 </head>
 <body>
   <div class="card">
     <div class="title">ElderEcho</div>
-    <div class="subtitle">ಅಮ್ಮನೊಂದಿಗೆ ಮಾತನಾಡಿ<br><small>Talk with Amma</small></div>
+    <div class="subtitle" id="subtitle">ಅಮ್ಮನೊಂದಿಗೆ ಮಾತನಾಡಿ<br><small id="subtitle-en">Talk with Amma</small></div>
+    <div id="lang-toggle">
+      <button id="lang-kn" class="lang-btn active" onclick="setLang('kn')">ಕನ್ನಡ</button>
+      <span class="lang-sep">|</span>
+      <button id="lang-en" class="lang-btn" onclick="setLang('en')">English</button>
+    </div>
 
     <button id="call-btn">📞 Start</button>
 
@@ -149,6 +174,8 @@
     let call           = null;
     let currentCallId  = null;
     let muted          = false;
+    let callName       = 'Elder';
+    let currentLang    = 'kn';
 
     const callBtn      = document.getElementById('call-btn');
     const controls     = document.getElementById('call-controls');
@@ -180,9 +207,33 @@
     // ── transcript ────────────────────────────────────────────────────────────
     const liveLines = {};
 
+    function updateSubtitle(profile) {
+      const cn     = (profile && profile.call_name) || callName;
+      const gender = (profile && profile.gender) || 'unknown';
+      const lang   = (profile && profile.language) || null;
+      callName  = cn;
+      currentLang = lang || 'kn';
+      const kannadaWith = gender === 'male' ? `ಅಪ್ಪನೊಂದಿಗೆ ಮಾತನಾಡಿ` : `ಅಮ್ಮನೊಂದಿಗೆ ಮಾತನಾಡಿ`;
+      document.getElementById('subtitle').childNodes[0].textContent = kannadaWith;
+      document.getElementById('subtitle-en').textContent = `Talk with ${cn}`;
+      document.getElementById('lang-kn').classList.toggle('active', currentLang !== 'en');
+      document.getElementById('lang-en').classList.toggle('active', currentLang === 'en');
+    }
+
+    async function setLang(lang) {
+      currentLang = lang;
+      document.getElementById('lang-kn').classList.toggle('active', lang !== 'en');
+      document.getElementById('lang-en').classList.toggle('active', lang === 'en');
+      await fetch('/api/language', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ language: lang }),
+      }).catch(() => {});
+    }
+
     function resolveLabel(t) {
       const raw = String(t.speaker ?? t.role ?? t.participant ?? '').toLowerCase();
-      if (!raw || raw === 'user') return 'Amma';
+      if (!raw || raw === 'user') return callName;
       if (['agent', 'assistant', 'ai', 'bot'].some(v => raw.includes(v))) return 'ElderEcho';
       return raw;
     }
@@ -314,6 +365,12 @@
         currentCallId = null;
       }
     }
+
+    // Load profile on startup for call_name + language
+    fetch('/api/state')
+      .then(r => r.json())
+      .then(s => { if (s.profile) updateSubtitle(s.profile); })
+      .catch(() => {});
 
     setInterval(async () => {
       if (call) return;
