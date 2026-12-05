@@ -105,26 +105,22 @@ The pendant treats any 2xx as "delivered". It waits 10 s before it sends again.
 
 ## 4. Note for Sudeep: `/voice/config` vs the HeyKoala integration guide
 
-Rahul checked `/voice/config` in `main.py` against the HeyKoala API Integration Guide (PDF) and HeyKoala's own `/providers` endpoints (5 Dec). His branch doesn't change `/voice/config`. What he found:
+Rahul tested `/voice/config` against the HeyKoala API Integration Guide (PDF) and HeyKoala's own `/providers` endpoints with real calls on 5 Dec. When this branch was merged with `main`, Sudeep's `/voice/config` was kept as it is. What Rahul found:
 
-**Already fine**
-- **Bedrock is supported.** `GET /providers/llm/bedrock/models` lists our model `global.anthropic.claude-haiku-4-5-20251001-v1:0`. The guide's examples only show GPT and Gemini, but Bedrock works, so the hackathon rule is met.
-- `saaras:v4` (STT), `bulbul:v4-flash` (TTS), the Kannada (`kn-IN`) language, and the voices `chaitra_kn_conversation` and `simran_en_conversation` all exist in HeyKoala's lists.
-
-**Fixed on Rahul's branch: the agent was silent**
-- With the old settings the HeyKoala agent joined the call and left after about 1 second, with no sound and no transcript. This was tested with real calls on 5 Dec.
-- Rahul's branch changes two blocks in `/voice/config` to the guide's format. The agent then speaks the Kannada greeting and its words arrive as transcript.
-  - STT: `{"model": "saaras:v3", "language": "kn-IN"}` (was `saaras:v4` + `"unknown"`)
-  - TTS: `"speaker": "chaitra_kn_conversation", "target_language_code": "kn-IN"` (was `"voice"` / `"language"`)
-- The tests didn't separate which of the two caused it, so keep both. `"model_type"` made no difference either way.
-- Side effect: STT is fixed to Kannada now, so English replies from Amma may be heard less well.
+- **Bedrock is supported.** `GET /providers/llm/bedrock/models` lists `global.anthropic.claude-haiku-4-5-20251001-v1:0`, and a real call with it worked. The hackathon rule says the AI must run on AWS Bedrock; `main` currently uses OpenRouter for `llm_config`, so please switch back to `"provider": "bedrock"` before the demo.
+- **What made the agent silent:** with STT `saaras:v4` + `"language": "unknown"` and TTS fields `"voice"` / `"language"`, the agent joined and left after about 1 second. This config worked (greeting spoken, transcript received):
+  - STT: `{"provider": "sarvam", "config": {"model": "saaras:v3", "language": "kn-IN"}}`
+  - LLM: `{"provider": "bedrock", "config": {"model": "global.anthropic.claude-haiku-4-5-20251001-v1:0", "temperature": 0.3}}`
+  - TTS: `{"provider": "sarvam", "config": {"model": "bulbul:v4-flash", "speaker": "chaitra_kn_conversation", "target_language_code": "kn-IN"}}`
+- `"model_type"` made no difference either way.
+- **Agent transcript lines** are labelled `lk.transcription_final: "false"` even when complete, so the SDK never marks them final. `web/api.js` sends them once they stop changing for 0.8 s. A page that only keeps `final` lines will miss everything ElderEcho says.
 
 **Please check**
 1. **Optional extras from the guide:**
    - `"uninterruptible_greeting": true`, so Amma can't cut off "are you okay?" by accident.
    - `vad_config`; the guide's default block works as is.
    - `call_event_webhook`, which only gives room and participant join/leave events. The transcript comes from the browser SDK instead (see section 1).
-2. **`LIVEKIT_URL` isn't needed any more.** The pages use HeyKoala's browser SDK, which joins with the token alone. `/api/call/start` can stop returning `livekit_url`, and the README's setup step can drop it.
+2. **`LIVEKIT_URL` isn't needed any more.** The pages use HeyKoala's browser SDK, which joins with the token alone. If the README setup still mentions it, it can be dropped.
 3. **`/voice/config` should switch on the call's purpose.** HeyKoala posts back `metadata` = `{call_id, who, purpose}`, and `calls.get_call(metadata["call_id"])["context"]` has the incident message. A test call to Ravi currently gets Amma's Kannada greeting.
 
 ## Escalation rules (from the kit; fixed in Python)

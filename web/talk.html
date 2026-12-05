@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="kn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ElderEcho</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: #fdf6ee;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      color: #3b2f20;
+    }
+
+    .card {
+      background: #fff;
+      border-radius: 20px;
+      box-shadow: 0 4px 24px rgba(0,0,0,0.10);
+      padding: 48px 40px 40px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 24px;
+      width: min(380px, 92vw);
+    }
+
+    .title {
+      font-size: 2rem;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+      color: #c0570c;
+    }
+
+    .subtitle {
+      font-size: 0.95rem;
+      color: #7a6555;
+      text-align: center;
+      line-height: 1.5;
+    }
+
+    #call-btn {
+      width: 100%;
+      padding: 18px;
+      font-size: 1.25rem;
+      font-weight: 600;
+      background: #c0570c;
+      color: #fff;
+      border: none;
+      border-radius: 14px;
+      cursor: pointer;
+      transition: background 0.15s, transform 0.1s;
+    }
+    #call-btn:hover:not(:disabled) { background: #a04508; }
+    #call-btn:active:not(:disabled) { transform: scale(0.97); }
+    #call-btn:disabled { background: #d4a07a; cursor: not-allowed; }
+
+    #call-controls {
+      display: none;
+      flex-direction: column;
+      gap: 12px;
+      width: 100%;
+    }
+
+    #mute-btn, #end-btn {
+      width: 100%;
+      padding: 14px;
+      font-size: 1rem;
+      font-weight: 600;
+      border-radius: 14px;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+
+    #mute-btn {
+      background: #f5ede4;
+      color: #3b2f20;
+      border: 2px solid #d4a07a;
+    }
+    #mute-btn:hover { background: #eddcc8; }
+    #mute-btn.muted { background: #fde8d8; border-color: #c0570c; color: #c0570c; }
+
+    #end-btn {
+      background: transparent;
+      color: #c0570c;
+      border: 2px solid #c0570c;
+    }
+    #end-btn:hover { background: #fde8d8; }
+
+    #status {
+      font-size: 0.9rem;
+      text-align: center;
+      min-height: 1.4em;
+      color: #7a6555;
+    }
+    #status.error    { color: #c0392b; }
+    #status.listening { color: #27ae60; font-weight: 600; }
+    #status.thinking  { color: #2980b9; font-weight: 600; }
+    #status.speaking  { color: #8e44ad; font-weight: 600; }
+
+    #transcript {
+      width: 100%;
+      max-height: 160px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .transcript-line {
+      font-size: 0.85rem;
+      line-height: 1.4;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: #f5ede4;
+      color: #3b2f20;
+      word-break: break-word;
+    }
+    .transcript-line.live {
+      color: #a07050;
+      font-style: italic;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="title">ElderEcho</div>
+    <div class="subtitle">ಅಮ್ಮನೊಂದಿಗೆ ಮಾತನಾಡಿ<br><small>Talk with Amma</small></div>
+
+    <button id="call-btn">📞 Start</button>
+
+    <div id="call-controls">
+      <button id="mute-btn">🎙 Mute</button>
+      <button id="end-btn">End Call</button>
+    </div>
+
+    <div id="status"></div>
+    <div id="transcript"></div>
+  </div>
+
+  <script type="module">
+    import { HeyKoalaCall } from "https://cdn.jsdelivr.net/npm/@heykoalaai/client/+esm";
+
+    let call = null;
+    let muted = false;
+
+    const callBtn     = document.getElementById('call-btn');
+    const controls    = document.getElementById('call-controls');
+    const muteBtn     = document.getElementById('mute-btn');
+    const endBtn      = document.getElementById('end-btn');
+    const statusEl    = document.getElementById('status');
+    const transcriptEl = document.getElementById('transcript');
+
+    const STATUS_LABEL = {
+      connecting: 'Connecting…',
+      listening:  'Listening…',
+      thinking:   'Thinking…',
+      speaking:   'Speaking…',
+      ended:      'Call ended.',
+    };
+
+    function setStatus(msg, cls) {
+      statusEl.textContent = msg;
+      statusEl.className = cls || '';
+    }
+
+    const liveLines = {};
+
+    // Resolve the display label from whichever field the SDK uses.
+    // Raw value is preserved as the liveLines key so the same speaker
+    // keeps updating its own line regardless of what the field is called.
+    function resolveLabel(t) {
+      const raw = String(t.speaker ?? t.role ?? t.participant ?? '').toLowerCase();
+      if (!raw || raw === 'user') return 'Amma';
+      if (['agent', 'assistant', 'ai', 'bot'].some(v => raw.includes(v))) return 'ElderEcho';
+      return raw; // fallback: show raw value so it's visible in the UI
+    }
+
+    function speakerKey(t) {
+      return String(t.speaker ?? t.role ?? t.participant ?? 'unknown');
+    }
+
+    function upsertLine(t, final) {
+      const label = resolveLabel(t);
+      const key = speakerKey(t);
+      if (!liveLines[key]) {
+        const el = document.createElement('div');
+        el.className = 'transcript-line live';
+        transcriptEl.appendChild(el);
+        liveLines[key] = el;
+      }
+      liveLines[key].textContent = `${label}: ${t.text}`;
+      if (final) {
+        liveLines[key].classList.remove('live');
+        delete liveLines[key];
+      }
+      transcriptEl.scrollTop = transcriptEl.scrollHeight;
+    }
+
+    function resetToIdle() {
+      callBtn.disabled = false;
+      controls.style.display = 'none';
+      muteBtn.textContent = '🎙 Mute';
+      muteBtn.classList.remove('muted');
+      muted = false;
+      call = null;
+    }
+
+    callBtn.addEventListener('click', async () => {
+      callBtn.disabled = true;
+      setStatus('Connecting…');
+      transcriptEl.innerHTML = '';
+      Object.keys(liveLines).forEach(k => delete liveLines[k]);
+
+      try {
+        const res = await fetch('/api/call/start', { method: 'POST' });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        const { token } = await res.json();
+
+        call = new HeyKoalaCall();
+
+        call.on('status', (s) => {
+          setStatus(STATUS_LABEL[s] ?? s, s === 'connecting' ? '' : s);
+          if (s === 'ended') resetToIdle();
+        });
+
+        call.on('transcript', (t) => {
+          console.log('transcript full event:', JSON.stringify(t));
+          upsertLine(t, t.final);
+        });
+
+        call.on('error', (e) => {
+          setStatus(`Error ${e.code}: ${e.message}`, 'error');
+          resetToIdle();
+        });
+
+        await call.start({ token });
+        controls.style.display = 'flex';
+
+      } catch (e) {
+        setStatus('Error: ' + e.message, 'error');
+        callBtn.disabled = false;
+      }
+    });
+
+    muteBtn.addEventListener('click', () => {
+      if (!call) return;
+      call.toggleMute();
+      muted = !muted;
+      muteBtn.textContent = muted ? '🔇 Unmute' : '🎙 Mute';
+      muteBtn.classList.toggle('muted', muted);
+    });
+
+    endBtn.addEventListener('click', () => {
+      if (call) call.end();
+    });
+  </script>
+</body>
+</html>
