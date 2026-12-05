@@ -68,12 +68,6 @@ async def voice_config(request: Request):
         "background_sound": False,
         "thinking_sound": False,
         "vad_config": {"activation_threshold": 0.65},
-        "llm_config": {
-            "provider": "bedrock",
-            "config": {
-                "model": "apac.anthropic.claude-3-5-sonnet-20241022-v2:0",
-            },
-        },
     }
     # --- FULL PRODUCTION CONFIG (restore when done testing) ---
     # return {
