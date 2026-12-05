@@ -753,8 +753,8 @@ async def _escalate(reason, source):
         inc["status"]    = "resolved"
         inc["outcome"]   = outcome
         inc["ended_at"]  = _now()
-        # Human-readable summary: "5:52 PM: Fall detected. step → step → … Outcome: X."
-        steps_text = " → ".join(s["text"] for s in inc["steps"])
+        # Human-readable summary: skip steps[0] ("Fall detected (…)") because inc["reason"] already says "Fall detected"
+        steps_text = " → ".join(s["text"] for s in inc["steps"][1:])
         inc["summary"] = (
             f"{_fmt_ist(inc['started_at'])}: {inc['reason']}. "
             + steps_text
@@ -793,6 +793,7 @@ async def _escalate(reason, source):
         # ── Act on what the elder said (or didn't say) ───────────────────────
 
         async def do_ambulance():
+            inc["ambulance_called"] = True  # set synchronously before any await so parallel contact branch can read it
             inc["step"]    = "ambulance"
             inc["step_at"] = _now()
             step("Calling ambulance (SIMULATED)", simulated=True)
@@ -821,7 +822,10 @@ async def _escalate(reason, source):
                             step(f"{cname} requested ambulance")
                             return "ambulance"
                         elif decision == "coming":
-                            resolve(f"{cname} is coming")
+                            if inc.get("ambulance_called"):
+                                resolve(f"Ambulance (simulated) + {cname} is coming")
+                            else:
+                                resolve(f"{cname} is coming")
                             return "resolved"
                         elif decision == "handled":
                             resolve(f"{cname} handled the situation")
