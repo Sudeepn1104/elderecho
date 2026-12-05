@@ -43,6 +43,7 @@
       background: var(--alert); border-radius: 16px; padding: 18px; font-size: 1.15rem; font-weight: 600; line-height: 1.4;
     }
     .alert small { display: block; font-weight: 400; font-size: .9rem; opacity: .9; margin-top: 4px; }
+    .tl:empty { display: none; }
     .tl { background: var(--card); border-radius: 16px; padding: 14px 16px; font-size: .92rem; max-height: 220px; overflow: auto; }
     .tl div { padding: 5px 0; border-bottom: 1px solid #2c313a; display: flex; gap: 10px; }
     .tl div:last-child { border: none; }
@@ -150,6 +151,8 @@
           joinVoice(c.token, c.livekit_url, () => { post(c, 'ended').catch(() => {}); $('hangup').hidden = true; })
             .then(() => { $('hangup').hidden = false; say('🔊 ElderEcho is telling you what happened'); })
             .catch((e) => say('Voice: ' + e.message, true));
+        } else if (!EE.MOCK) {
+          say('Voice not connected: the server has no ' + (call.token ? 'LIVEKIT_URL' : 'call token') + ' yet. Use the buttons below.', true);
         }
       } catch (e) { say('Error: ' + e.message, true); }
       finally { lock(false); }
@@ -191,6 +194,7 @@
           $('tl').innerHTML = (inc.timeline || []).map((e) =>
             `<div><time>${fmtTime(e.at || e.time)}</time><span>${esc(e.text || e.label)}${e.simulated ? '<span class="sim">SIMULATED</span>' : ''}</span></div>`
           ).join('');
+          $('tl').style.display = (inc.timeline || []).length ? '' : 'none';
           $('tl').scrollTop = 1e6;
           if (answered && inc.status === 'resolved') {
             $('done-text').textContent = inc.summary || s.last_summary || 'Amma is safe.';
