@@ -29,10 +29,11 @@ VALID_PAYLOAD = {
 
 
 @pytest.fixture(autouse=True)
-def restore_profile():
-    """Restore PROFILE to its original state after each test."""
+def restore_profile(monkeypatch):
+    """Restore PROFILE to its original state and prevent disk writes during tests."""
     import copy
     orig = copy.deepcopy(main.PROFILE)
+    monkeypatch.setattr(main, "_save_profile", lambda: None)
     yield
     main.PROFILE.clear()
     main.PROFILE.update(orig)
