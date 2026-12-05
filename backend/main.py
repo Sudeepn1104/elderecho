@@ -62,15 +62,31 @@ async def voice_config(request: Request):
 
     # --- TESTING CONFIG ---
     return {
-        "system_prompt": "You are a friendly assistant. Reply briefly.",
+        "system_prompt": (
+            "You are ElderEcho, a warm companion for an elderly woman you call Amma. "
+            "Speak simple Kannada by default; if she speaks English, reply in English. "
+            "Short sentences, one question at a time."
+        ),
         "model_type": "standard",
-        "first_message": "Hello! Can you hear me?",
+        "first_message": "ನಮಸ್ಕಾರ ಅಮ್ಮಾ, ಹೇಗಿದ್ದೀರಾ?",
         "background_sound": False,
         "thinking_sound": False,
+        "stt_config": {
+            "provider": "sarvam",
+            "config": {"model": "saaras:v3", "language": "unknown"},
+        },
         "llm_config": {
             "provider": "bedrock",
             "config": {
                 "model": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+            },
+        },
+        "tts_config": {
+            "provider": "sarvam",
+            "config": {
+                "model": "bulbul:v3",
+                "target_language_code": "kn-IN",
+                "speaker": "shubh",
             },
         },
     }
