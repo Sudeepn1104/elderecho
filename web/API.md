@@ -82,6 +82,26 @@ What the dashboard does with these fields:
 - **Timeline rows:** `"simulated": true` gets a SIMULATED tag (use it for the ambulance row). `"uncertain": true` gets an UNCERTAIN tag.
 - **`transcript`** is optional. The "Live call" card appears only when it has lines. Fill it if the HeyKoala call events give us the transcript.
 
+## 3. Pendant endpoint for Sudeep (Step 9)
+
+Rahul's ESP32 code (`hardware/pendant/pendant.ino`) sends:
+
+```
+POST /api/device/event
+X-Device-Key: <DEVICE_KEY from .env>
+Content-Type: application/json
+
+{"type": "sos"}     # button press (works today, ESP32 only)
+{"type": "fall"}    # fall detected (once the MPU6050 sensor is added)
+```
+
+What the endpoint should do:
+- Wrong or missing key → 401.
+- Otherwise call `raise_incident(reason=type, source="pendant")` and return any 2xx.
+- If an incident is already active, return 200 and do nothing.
+
+The pendant treats any 2xx as "delivered". It waits 10 s before it sends again.
+
 ## Escalation rules (from the kit; fixed in Python)
 
 1. A fall opens the incident with `step = emergency_check` and a call to `parent` with purpose `emergency_check`. The agent asks "Amma, are you okay? Tell me your name" and "Do you need help?". If the answer is unclear, it asks once more, simpler. Wait `CHECK_SECONDS`. A verdict of `ok` resolves the incident.

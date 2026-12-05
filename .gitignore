@@ -1,4 +1,5 @@
 .env
+hardware/pendant/secrets.h
 __pycache__/
 *.pyc
 venv/
