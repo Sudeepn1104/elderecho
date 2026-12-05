@@ -121,6 +121,10 @@
       color: #3b2f20;
       word-break: break-word;
     }
+    .transcript-line.live {
+      color: #a07050;
+      font-style: italic;
+    }
   </style>
 </head>
 <body>
@@ -166,13 +170,21 @@
     }
 
     const SPEAKER_LABEL = { agent: 'ElderEcho', user: 'Amma' };
+    const liveLines = {};
 
-    function appendTranscript(speaker, text) {
+    function upsertLine(speaker, text, final) {
       const label = SPEAKER_LABEL[speaker] ?? speaker;
-      const line = document.createElement('div');
-      line.className = 'transcript-line';
-      line.textContent = `${label}: ${text}`;
-      transcriptEl.appendChild(line);
+      if (!liveLines[speaker]) {
+        const el = document.createElement('div');
+        el.className = 'transcript-line live';
+        transcriptEl.appendChild(el);
+        liveLines[speaker] = el;
+      }
+      liveLines[speaker].textContent = `${label}: ${text}`;
+      if (final) {
+        liveLines[speaker].classList.remove('live');
+        delete liveLines[speaker];
+      }
       transcriptEl.scrollTop = transcriptEl.scrollHeight;
     }
 
@@ -189,6 +201,7 @@
       callBtn.disabled = true;
       setStatus('Connecting…');
       transcriptEl.innerHTML = '';
+      Object.keys(liveLines).forEach(k => delete liveLines[k]);
 
       try {
         const res = await fetch('/api/call/start', { method: 'POST' });
@@ -207,7 +220,7 @@
 
         call.on('transcript', (t) => {
           console.log('transcript', t);
-          if (t.final) appendTranscript(t.speaker, t.text);
+          upsertLine(t.speaker, t.text, t.final);
         });
 
         call.on('error', (e) => {
