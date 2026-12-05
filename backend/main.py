@@ -26,13 +26,21 @@ TOOL_SECRET        = os.getenv("TOOL_SECRET", "elderecho-secret-123")
 CHECK_SECONDS      = int(os.getenv("CHECK_SECONDS", "25"))
 RING_SECONDS       = int(os.getenv("RING_SECONDS", "30"))
 USE_SARVAM_TTS     = os.getenv("USE_SARVAM_TTS", "false").lower() == "true"
+TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID", "")
+TWILIO_AUTH_TOKEN  = os.getenv("TWILIO_AUTH_TOKEN", "")
+TWILIO_FROM_NUMBER = os.getenv("TWILIO_FROM_NUMBER", "")
+USE_TWILIO         = bool(TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN and TWILIO_FROM_NUMBER)
 
-# Startup warning — printed once at import time so it's visible in the console
+# Startup warnings
 if not os.getenv("PUBLIC_BASE_URL", ""):
     logger.warning("=" * 60)
     logger.warning("PUBLIC_BASE_URL is not set — tool callbacks will fail!")
     logger.warning("Set PUBLIC_BASE_URL in .env to your ngrok/tunnel URL.")
     logger.warning("=" * 60)
+if USE_TWILIO:
+    logger.info("Twilio real-call notifications ENABLED (from %s)", TWILIO_FROM_NUMBER)
+else:
+    logger.info("Twilio not configured — family contacts get web UI only (set TWILIO_* in .env to enable)")
 
 # ── profile ───────────────────────────────────────────────────────────────────
 with open(Path(__file__).parent / "profile.json", encoding="utf-8") as _f:
@@ -234,6 +242,59 @@ def _tool(name, description, call_id, path, params):
         "headers": {"Authorization": f"Bearer {TOOL_SECRET}"},
         "parameters": params,
     }
+
+
+async def _twilio_notify(contact: dict, reason: str) -> None:
+    """Call + SMS a family contact's real phone number via Twilio. Fire-and-forget."""
+    if not USE_TWILIO:
+        return
+    phone = contact.get("phone", "").strip()
+    if not phone or phone.startswith("+91XXXX"):
+        logger.warning("twilio: no real phone for %s — set phone in profile.json", contact["id"])
+        return
+
+    cn           = PROFILE.get("call_name", PROFILE["name"])
+    name         = contact.get("name", contact["id"])
+    contact_url  = f"{PUBLIC_BASE_URL}/contact?who={contact['id']}"
+    address      = PROFILE.get("address", "home")
+
+    twiml = (
+        "<Response>"
+        f"<Say>Hello {name}, this is Elder Echo. "
+        f"{cn} at {address} may need urgent help. "
+        "Please check your SMS for a link to respond. "
+        "Thank you.</Say>"
+        "</Response>"
+    )
+    sms_body = (
+        f"⚠️ ElderEcho: {cn} may need help. "
+        f"{reason}. "
+        f"Tap to respond: {contact_url}"
+    )
+
+    base = f"https://api.twilio.com/2010-04-01/Accounts/{TWILIO_ACCOUNT_SID}"
+    auth = (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
+
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            call_res, sms_res = await asyncio.gather(
+                client.post(f"{base}/Calls.json",
+                            data={"From": TWILIO_FROM_NUMBER, "To": phone, "Twiml": twiml},
+                            auth=auth),
+                client.post(f"{base}/Messages.json",
+                            data={"From": TWILIO_FROM_NUMBER, "To": phone, "Body": sms_body},
+                            auth=auth),
+                return_exceptions=True,
+            )
+            for label, res in (("call", call_res), ("sms", sms_res)):
+                if isinstance(res, Exception):
+                    logger.error("twilio %s → %s error: %s", label, phone, res)
+                else:
+                    logger.info("twilio %s → %s status=%s", label, phone, res.status_code)
+                    if res.status_code >= 400:
+                        logger.warning("twilio %s error body: %s", label, res.text[:200])
+    except Exception as exc:
+        logger.error("twilio notify unexpected error: %s", exc)
 
 
 def _config_for_call(call):
@@ -673,6 +734,9 @@ async def _escalate(reason, source):
                     step(f"Calling {cname} ({attempt}/2)")
                     try:
                         c = await _hk_start_call(cid, "family_alert", incident_id, attempt=attempt)
+                        # Real phone call + SMS (fire-and-forget; non-blocking)
+                        contact_obj = next((x for x in PROFILE["contacts"] if x["id"] == cid), {})
+                        asyncio.create_task(_twilio_notify(contact_obj, reason))
                         decision = await _wait_decision(c["call_id"], RING_SECONDS)
                         if decision == "call_ambulance":
                             step(f"{cname} requested ambulance")
