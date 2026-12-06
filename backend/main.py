@@ -273,6 +273,15 @@ def _resolve_contact(who: str):
 app = FastAPI(title="ElderEcho")
 
 
+class _InvalidJSONError(Exception):
+    pass
+
+
+@app.exception_handler(_InvalidJSONError)
+async def _invalid_json_handler(request: Request, exc: _InvalidJSONError):
+    return JSONResponse({"error": "invalid JSON"}, status_code=400)
+
+
 # ── auth helpers ──────────────────────────────────────────────────────────────
 
 def _make_session_token() -> str:
@@ -1146,7 +1155,7 @@ async def api_checkin():
 
 @app.post("/voice/config")
 async def voice_config(request: Request):
-    body = await request.json()
+    body = await _parse_json(request)
     call_id = (body.get("metadata") or {}).get("call_id")
     call = calls.get(call_id) if call_id else None
     if call is None:
@@ -1180,9 +1189,9 @@ def _require_tool_auth(request: Request):
 @app.post("/tools/{call_id}/report_status")
 async def tool_report_status(call_id: str, request: Request):
     _require_tool_auth(request)
+    body   = await _parse_json(request)
     if call_id not in calls:
         return {"ok": False, "error": "call not found"}
-    body   = await request.json()
     level  = body.get("level", "")
     reason = body.get("reason", "")
     if not level:
@@ -1207,9 +1216,9 @@ async def tool_report_status(call_id: str, request: Request):
 @app.post("/tools/{call_id}/record_decision")
 async def tool_record_decision(call_id: str, request: Request):
     _require_tool_auth(request)
+    body     = await _parse_json(request)
     if call_id not in calls:
         return {"ok": False, "error": "call not found"}
-    body     = await request.json()
     decision = body.get("decision", "")
     if not decision:
         return {"ok": False, "error": "missing param: decision"}
@@ -1222,7 +1231,7 @@ async def tool_record_decision(call_id: str, request: Request):
 @app.post("/tools/{call_id}/set_language")
 async def tool_set_language(call_id: str, request: Request):
     _require_tool_auth(request)
-    body = await request.json()
+    body = await _parse_json(request)
     lang = body.get("language", "")
     if not lang:
         return {"ok": False, "error": "missing param: language"}
@@ -1239,9 +1248,9 @@ async def tool_set_language(call_id: str, request: Request):
 @app.post("/tools/{call_id}/request_family_call")
 async def tool_request_family_call(call_id: str, request: Request):
     _require_tool_auth(request)
+    body   = await _parse_json(request)
     if call_id not in calls:
         return {"ok": False, "error": "call not found"}
-    body   = await request.json()
     reason = body.get("reason", "")
     cn     = PROFILE.get("call_name", PROFILE["name"])
     inc_id = calls[call_id].get("incident_id")
@@ -1263,9 +1272,9 @@ async def tool_request_family_call(call_id: str, request: Request):
 @app.post("/tools/{call_id}/report_chest_pain")
 async def tool_report_chest_pain(call_id: str, request: Request):
     _require_tool_auth(request)
+    body     = await _parse_json(request)
     if call_id not in calls:
         return {"ok": False, "error": "call not found"}
-    body     = await request.json()
     red_flag = body.get("red_flag", True)   # default to true (safe side)
     answers  = body.get("answers", "")
     cn       = PROFILE.get("call_name", PROFILE["name"])
@@ -1289,7 +1298,7 @@ async def tool_report_chest_pain(call_id: str, request: Request):
 @app.post("/tools/{call_id}/call_family_member")
 async def tool_call_family_member(call_id: str, request: Request):
     _require_tool_auth(request)
-    body       = await request.json()
+    body       = await _parse_json(request)
     contact_id = body.get("contact_id", "").strip()
     who        = body.get("who", "").strip()
     reason     = body.get("reason", "wants to chat")
@@ -1587,6 +1596,14 @@ async def incident_simulate_fall():
     return {"ok": True}
 
 
+async def _parse_json(request: Request) -> dict:
+    """Parse JSON body; raises _InvalidJSONError (→ 400) instead of propagating JSONDecodeError."""
+    try:
+        return await request.json()
+    except Exception:
+        raise _InvalidJSONError()
+
+
 def _device_auth(request: Request):
     """Check X-Device-Key header against DEVICE_KEY. Raises HTTPException on failure."""
     if not DEVICE_KEY:
@@ -1607,7 +1624,7 @@ async def device_event(request: Request):
     - ok   → heartbeat / elder is fine; returns ok=True immediately
     """
     _device_auth(request)
-    body    = await request.json()
+    body    = await _parse_json(request)
     ev_type = str(body.get("type", "")).strip().lower()
 
     if ev_type == "ok":
