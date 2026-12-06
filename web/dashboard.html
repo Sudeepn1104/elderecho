@@ -310,17 +310,17 @@
     }
 
     function renderLadder(inc, ladder) {
-      let idx = -1;
-      if (inc) idx = Math.max(1, ladder.findIndex((st) => st.key === inc.step));
+      const doneKeys = new Set(inc ? (inc.step_history || []) : []);
       const active = isActive(inc);
       const ambulanceCalled = !!(inc && inc.ambulance_called);
-      $('ladder').innerHTML = ladder.map((st, i) => {
+      const currentKey = inc ? inc.step : null;
+      $('ladder').innerHTML = ladder.map((st) => {
         let cls = '';
         if (ambulanceCalled && st.key === 'ambulance') {
           cls = 'done';
-        } else if (inc && i < idx) {
+        } else if (doneKeys.has(st.key) && st.key !== currentKey) {
           cls = 'done';
-        } else if (inc && i === idx) {
+        } else if (inc && st.key === currentKey) {
           cls = active ? 'active' : 'done';
         }
         return `<div class="stepbox ${cls}"><div class="n">${st.n}</div><div class="t">${esc(st.t)}</div><div class="s">${st.s.includes('<span') ? st.s : esc(st.s)}</div></div>`;

@@ -1014,19 +1014,20 @@ async def _escalate(reason, source):
 
     incident_id = str(uuid.uuid4())
     inc = {
-        "id":         incident_id,
-        "reason":     reason,
-        "source":     source,
-        "started_at": _now(),
-        "steps":      [],
-        "timeline":   [],
-        "step":       "detected",
-        "step_at":    _now(),
-        "status":     "active",
-        "resolved":   False,
-        "outcome":    None,
-        "ended_at":   None,
-        "summary":    None,
+        "id":           incident_id,
+        "reason":       reason,
+        "source":       source,
+        "started_at":   _now(),
+        "steps":        [],
+        "timeline":     [],
+        "step":         "detected",
+        "step_at":      _now(),
+        "step_history": ["detected"],
+        "status":       "active",
+        "resolved":     False,
+        "outcome":      None,
+        "ended_at":     None,
+        "summary":      None,
     }
     incidents.append(inc)
     _active_incident = inc
@@ -1073,6 +1074,7 @@ async def _escalate(reason, source):
         for attempt in (1, 2):
             _guard()
             inc["step"] = f"emergency_check_{attempt}"
+            inc["step_history"].append(inc["step"])
             inc["step_at"] = _now()
             step(f"Asking {cn} ({attempt}/2)")
             ec_call = await _hk_start_call("parent", "emergency_check", incident_id, attempt=attempt)
@@ -1092,6 +1094,7 @@ async def _escalate(reason, source):
             _guard()
             inc["ambulance_called"] = True  # set synchronously before any await so parallel contact branch can read it
             inc["step"]    = "ambulance"
+            inc["step_history"].append(inc["step"])
             inc["step_at"] = _now()
             step("Calling ambulance (SIMULATED)", simulated=True)
             try:
@@ -1111,6 +1114,7 @@ async def _escalate(reason, source):
                 for attempt in (1, 2):
                     _guard()
                     inc["step"]    = f"contact:{cid}:{attempt}"
+                    inc["step_history"].append(inc["step"])
                     inc["step_at"] = _now()
                     step(f"Calling {cname} ({attempt}/2)")
                     try:
@@ -1147,6 +1151,7 @@ async def _escalate(reason, source):
         if elder_verdict == "ambulance":
             # Chest pain / can't breathe → triage call before dispatching
             inc["step"]    = "chest_pain_check"
+            inc["step_history"].append(inc["step"])
             inc["step_at"] = _now()
             step("Chest pain — running symptom check")
             _guard()
