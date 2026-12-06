@@ -1825,6 +1825,13 @@ async def incident_close():
         _active_incident["timeline"].append({
             "at": at, "text": "Manually closed by operator", "label": _fmt_time(at),
         })
+        steps_text = " → ".join(
+            s["text"] for s in _active_incident.get("steps", [])[1:]
+        )
+        _active_incident["summary"] = (
+            f"Closed manually by family at {_fmt_ist(at)}."
+            + (f" Steps: {steps_text}." if steps_text else "")
+        )
         _persist_incident(_active_incident)
         _active_incident = None
     _incident_running = False
