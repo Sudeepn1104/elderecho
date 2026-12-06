@@ -326,14 +326,15 @@ async def auth_middleware(request: Request, call_next):
     path = request.url.path
 
     # Always allow: login/logout, voice callbacks, tool callbacks, device endpoint,
-    # contact/home pages and their API calls, static assets
-    if (path in ("/api/login", "/api/logout", "/api/call/start")
+    # contact/home pages and their API calls, public state, static assets
+    if (path in ("/api/login", "/api/logout", "/api/call/start", "/api/public/state")
             or path.startswith("/voice/")
             or path.startswith("/tools/")
             or path.startswith("/api/poll/")
             or path.startswith("/api/calls/")
             or path.startswith("/api/device/")
             or path.startswith("/api/language")
+            or path.startswith("/api/public/")
             or path == "/login.html"):
         return await call_next(request)
 
@@ -1702,6 +1703,34 @@ async def get_summary():
     if not resolved:
         return {"summary": f"No incidents today. {cn} is well."}
     return {"summary": resolved[-1].get("summary", "Incident resolved.")}
+
+
+@app.get("/api/public/state")
+async def get_public_state():
+    """Unauthenticated endpoint for elder's device (home.html) and contact pages.
+    Returns only the fields needed for UI — NO phones, address, or transcripts.
+    """
+    contacts = [
+        {"id": c["id"], "name": c.get("name", ""), "relation": c.get("relation", "")}
+        for c in PROFILE.get("contacts", [])
+        if c["id"] != "ambulance"
+    ]
+    active_inc = None
+    if _active_incident:
+        active_inc = {
+            "id":        _active_incident["id"],
+            "status":    _active_incident.get("status", "active"),
+            "kind":      _active_incident.get("reason", ""),
+            "started_at": _active_incident.get("started_at"),
+            "timeline":  _active_incident.get("timeline", []),
+        }
+    return {
+        "call_name":       PROFILE.get("call_name") or PROFILE.get("name") or "Elder",
+        "gender":          PROFILE.get("gender", "unknown"),
+        "language":        PROFILE.get("language"),
+        "active_incident": active_inc,
+        "contacts":        contacts,
+    }
 
 
 @app.get("/api/state")

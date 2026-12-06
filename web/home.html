@@ -174,7 +174,7 @@
     let call            = null;
     let currentCallId   = null;
     let muted           = false;
-    let callName        = 'Elder';
+    let callName        = 'Amma';
     let currentLang     = 'kn';
     const joiningCallIds = new Set(); // call IDs we have ever started joining
     const bc = (() => { try { return new BroadcastChannel('elderecho-call'); } catch { return null; } })();
@@ -393,10 +393,10 @@
       }
     }
 
-    // Load profile on startup for call_name + language
-    fetch('/api/state')
+    // Load name/gender/language on startup from the unauthenticated public state
+    fetch('/api/public/state')
       .then(r => r.json())
-      .then(s => { if (s.profile) updateSubtitle(s.profile); })
+      .then(s => { if (s.call_name || s.gender) updateSubtitle(s); })
       .catch(() => {});
 
     setInterval(async () => {

@@ -99,20 +99,27 @@
 
     async function initCallName() {
       try {
-        const s = await api('/api/state');
-        const cn = (s.profile && s.profile.call_name) || null;
-        const gender = (s.profile && s.profile.gender) || 'unknown';
+        const s = await api('/api/public/state');
+        const cn     = s.call_name || null;
+        const gender = s.gender || 'unknown';
         if (cn) {
-          elderName = cn;
+          elderName  = cn;
           elderAvatar = gender === 'female' ? '👵' : gender === 'male' ? '👴' : '👤';
-          $('idle-text').textContent = `No alerts. We'll ring this page if ${cn} needs help.`;
-          $('ring-avatar').textContent = elderAvatar;
-          $('ring-caller').textContent = `ElderEcho · ${cn}`;
+          $('idle-text').textContent    = `No alerts. We'll ring this page if ${cn} needs help.`;
+          $('ring-avatar').textContent  = elderAvatar;
+          $('ring-caller').textContent  = `ElderEcho · ${cn}`;
           $('act-alert-text').textContent = `${cn} may have fallen and is not answering.`;
         }
         if (s.contacts) {
-          const c = s.contacts.find((x) => x.id === who);
-          if (c && c.name !== contact.name) { contact = c; showWho(); }
+          // Try id first, then case-insensitive name match (backward compat for old SMS links)
+          let c = s.contacts.find((x) => x.id === who);
+          if (!c) c = s.contacts.find((x) => x.name.toLowerCase() === who.toLowerCase());
+          if (!c) {
+            // This link is no longer valid — show a clear error and stop
+            document.body.innerHTML = '<div style="padding:40px;text-align:center;font-family:system-ui;max-width:420px;margin:auto"><h2>Link expired</h2><p>This link is no longer valid — ask the family for a new link.</p></div>';
+            return;
+          }
+          if (c.name !== contact.name) { contact = c; showWho(); }
         }
       } catch {}
     }
@@ -211,13 +218,13 @@
       $('hangup').hidden = true;
     }
 
-    // Timeline and summary come from the dashboard state (optional: page works without it).
+    // Timeline and incident status come from the public state endpoint.
     async function loadState() {
       try {
-        const s = await api('/api/state');
+        const s = await api('/api/public/state');
         const c = (s.contacts || []).find((x) => x.id === who);
         if (c && c.name !== contact.name) { contact = c; showWho(); }
-        const inc = s.incident;
+        const inc = s.active_incident;
         if (inc && (!incidentId || inc.id === incidentId)) {
           $('act-since').textContent = 'Since ' + fmtTime(inc.started_at);
           $('tl').innerHTML = (inc.timeline || []).map((e) =>
@@ -226,7 +233,7 @@
           $('tl').style.display = (inc.timeline || []).length ? '' : 'none';
           $('tl').scrollTop = 1e6;
           if (answered && inc.status === 'resolved') {
-            $('done-text').textContent = inc.summary || s.last_summary || `${elderName} is safe.`;
+            $('done-text').textContent = inc.summary || `${elderName} is safe.`;
             show('done');
             leaveVoice();
           }
