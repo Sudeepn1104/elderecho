@@ -1091,24 +1091,27 @@ async def _escalate(reason, source):
     ]
 
     try:
-        # Ask elder — up to two attempts
+        # Ask elder — up to two attempts (skipped for SOS: elder already asked for help)
         elder_verdict = None
-        for attempt in (1, 2):
-            _guard()
-            inc["step"] = f"emergency_check_{attempt}"
-            inc["step_history"].append(inc["step"])
-            inc["step_at"] = _now()
-            step(f"Asking {cn} ({attempt}/2)")
-            ec_call = await _hk_start_call("parent", "emergency_check", incident_id, attempt=attempt)
-            _guard()
-            verdict = await _wait_verdict(ec_call["call_id"], CHECK_SECONDS)
-            if verdict == "ok":
-                resolve(f"{cn} confirmed they are okay")
-                return
-            if verdict in ("emergency", "ambulance", "concern", "family_requested"):
-                elder_verdict = verdict
-                break
-            step(f"{cn} didn't answer ({attempt}/2)")
+        if source == "sos":
+            step("SOS pressed — calling family")
+        else:
+            for attempt in (1, 2):
+                _guard()
+                inc["step"] = f"emergency_check_{attempt}"
+                inc["step_history"].append(inc["step"])
+                inc["step_at"] = _now()
+                step(f"Asking {cn} ({attempt}/2)")
+                ec_call = await _hk_start_call("parent", "emergency_check", incident_id, attempt=attempt)
+                _guard()
+                verdict = await _wait_verdict(ec_call["call_id"], CHECK_SECONDS)
+                if verdict == "ok":
+                    resolve(f"{cn} confirmed they are okay")
+                    return
+                if verdict in ("emergency", "ambulance", "concern", "family_requested"):
+                    elder_verdict = verdict
+                    break
+                step(f"{cn} didn't answer ({attempt}/2)")
 
         # ── Act on what the elder said (or didn't say) ───────────────────────
 
