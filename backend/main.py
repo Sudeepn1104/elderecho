@@ -546,6 +546,16 @@ async def _twilio_notify(contact: dict, reason: str, friendly: bool = False) -> 
         logger.error("twilio notify unexpected error: %s", exc)
 
 
+def _reason_phrase(name: str, reason: str) -> str:
+    """Convert a raw incident reason into a readable sentence for call scripts."""
+    r = reason.lower()
+    if "fall" in r:
+        return f"{name} has had a fall."
+    if "sos" in r or "button" in r:
+        return f"{name} pressed the SOS button."
+    return f"Alert: {reason}."
+
+
 def _config_for_call(call):
     purpose    = call.get("purpose", "checkin")
     call_id    = call["call_id"]
@@ -814,21 +824,33 @@ def _config_for_call(call):
         incident  = next((i for i in incidents if i["id"] == call.get("incident_id")), None)
         reason    = incident["reason"] if incident else "An incident"
         contact   = next((c for c in p["contacts"] if c["id"] == call.get("target")), {})
-        relation  = contact.get("relation", "family member")
         elder_stmt = (incident or {}).get("amma_statement", "")
         stmt_part  = f" {cn} said: '{elder_stmt}'." if elder_stmt else ""
+        # Fix 1: describe the elder as the contact's relative, not the other way round
+        c_rel = contact.get("relation", "").lower()
+        elder_gender = p.get("gender", "unknown")
+        if c_rel in ("son", "daughter"):
+            elder_rel = "your mother" if elder_gender == "female" else (
+                "your father" if elder_gender == "male" else "your parent"
+            )
+        elif c_rel == "neighbour":
+            elder_rel = "your neighbour"
+        else:
+            elder_rel = "your family member"
+        # Fix 2: convert raw reason into a readable sentence
+        reason_phrase = _reason_phrase(p["name"], reason)
         cfg.update({
             "system_prompt": (
                 "You are ElderEcho, a home safety assistant. Speak English only. "
-                f"{reason} has been detected for {p['name']} ({cn}), age {p['age']}, "
-                f"at {p['address']}.{stmt_part} "
+                f"{reason_phrase} {p['name']} ({cn}), age {p['age']}, "
+                f"is at {p['address']}.{stmt_part} "
                 "Explain what happened in 2 sentences. "
                 "Then ask: 'Are you able to come help, or should I call an ambulance?' "
                 "When you have a clear answer, call record_decision."
             ),
             "first_message": (
-                f"Hello, this is ElderEcho calling about {p['name']}, your {relation}. "
-                f"{reason} has been detected.{stmt_part} "
+                f"Hello, this is ElderEcho calling about {p['name']}, {elder_rel}. "
+                f"{reason_phrase}{stmt_part} "
                 "Are you able to come, or should I call an ambulance?"
             ),
             "tools": [_tool(
