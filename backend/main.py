@@ -1645,10 +1645,10 @@ async def _parse_json(request: Request) -> dict:
 
 
 def _device_auth(request: Request):
-    """Check X-Device-Key header against DEVICE_KEY. Raises HTTPException on failure."""
+    """Check X-Device-Key (or X-Device-Secret alias) against DEVICE_KEY."""
     if not DEVICE_KEY:
         raise HTTPException(503, "DEVICE_KEY not configured — set it in .env to enable device triggers")
-    key = request.headers.get("X-Device-Key", "")
+    key = request.headers.get("X-Device-Key", "") or request.headers.get("X-Device-Secret", "")
     if not hmac.compare_digest(key, DEVICE_KEY):
         raise HTTPException(403, "Invalid device key")
 
@@ -1668,6 +1668,21 @@ async def device_event(request: Request):
     ev_type = str(body.get("type", "")).strip().lower()
 
     if ev_type == "ok":
+        global _active_incident, _incident_running
+        if _active_incident:
+            at     = _now()
+            inc_id = _active_incident["id"]
+            _expire_incident_calls(inc_id)
+            _active_incident["status"]   = "resolved"
+            _active_incident["resolved"] = True
+            _active_incident["ended_at"] = at
+            _active_incident["outcome"]  = "elder_pressed_ok"
+            _active_incident["timeline"].append(
+                {"at": at, "text": "Elder pressed OK on pendant", "label": _fmt_time(at)}
+            )
+            _persist_incident(_active_incident)
+            _active_incident = None
+        _incident_running = False
         return {"ok": True, "type": "ok"}
 
     if ev_type not in ("fall", "sos"):

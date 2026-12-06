@@ -183,6 +183,58 @@ def test_device_fall_alias_409_when_incident_running(client):
     assert resp.status_code == 409
 
 
+# ── Fix 10a: X-Device-Secret header accepted as alias for X-Device-Key ───────
+
+def test_event_x_device_secret_header_accepted(client):
+    """X-Device-Secret is a backward-compat alias for X-Device-Key."""
+    main._incident_running = False
+    async def noop(reason, source): pass
+    with patch.object(main, "_escalate", new=noop):
+        resp = client.post(
+            "/api/device/event", json={"type": "fall"},
+            headers={"X-Device-Secret": main.DEVICE_KEY},
+        )
+    assert resp.status_code == 200
+
+
+def test_device_fall_alias_x_device_secret_accepted(client):
+    """/api/device/fall also accepts X-Device-Secret."""
+    main._incident_running = False
+    async def noop(reason, source): pass
+    with patch.object(main, "_escalate", new=noop):
+        resp = client.post("/api/device/fall", headers={"X-Device-Secret": main.DEVICE_KEY})
+    assert resp.status_code == 200
+
+
+# ── Fix 10b: type=ok closes active incident ───────────────────────────────────
+
+def test_event_ok_closes_active_incident(client, monkeypatch):
+    """type=ok must close the active incident (elder pressed OK on pendant)."""
+    monkeypatch.setattr(main, "_persist_incident", lambda inc: None)
+    monkeypatch.setattr(main, "_persist_call",     lambda call: None)
+    main._active_incident  = {"id": "inc-ok-1", "status": "active",
+                               "timeline": [], "steps": []}
+    main._incident_running = True
+    resp = client.post(
+        "/api/device/event", json={"type": "ok"},
+        headers={"X-Device-Key": main.DEVICE_KEY},
+    )
+    assert resp.status_code == 200
+    assert main._active_incident is None
+    assert main._incident_running is False
+
+
+def test_event_ok_no_incident_still_200(client):
+    """type=ok when no active incident still returns 200."""
+    main._active_incident  = None
+    main._incident_running = False
+    resp = client.post(
+        "/api/device/event", json={"type": "ok"},
+        headers={"X-Device-Key": main.DEVICE_KEY},
+    )
+    assert resp.status_code == 200
+
+
 # ── Demo endpoints still work (no regression) ────────────────────────────────
 
 def test_demo_fall_still_works_after_device_endpoint(client):
