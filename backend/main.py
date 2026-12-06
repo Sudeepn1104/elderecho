@@ -840,6 +840,8 @@ def _config_for_call(call):
             elder_rel = "your family member"
         # Fix 2: convert raw reason into a readable sentence
         reason_phrase = _reason_phrase(p["name"], reason)
+        contact_name = contact.get("name", "")
+        greeting = f"Hello {contact_name}, " if contact_name else "Hello, "
         cfg.update({
             "system_prompt": (
                 "You are ElderEcho, a home safety assistant. Speak English only. "
@@ -850,7 +852,7 @@ def _config_for_call(call):
                 "When you have a clear answer, call record_decision."
             ),
             "first_message": (
-                f"Hello, this is ElderEcho calling about {p['name']}, {elder_rel}. "
+                f"{greeting}this is ElderEcho calling about {p['name']}, {elder_rel}. "
                 f"{reason_phrase}{stmt_part} "
                 "Are you able to come, or should I call an ambulance?"
             ),
@@ -1939,7 +1941,9 @@ async def debug_config(purpose: str, lang: str = "kn"):
         "purpose":     purpose,
         "lang":        lang,
         "attempt":     1,
-        "target":      "parent" if purpose not in ("family_alert", "ambulance") else "ravi",
+        "target":      "parent" if purpose not in ("family_alert", "ambulance") else next(
+            (c["id"] for c in PROFILE.get("contacts", []) if c["id"] != "ambulance"), "contact"
+        ),
         "incident_id": None,
     }
     cfg = _config_for_call(mock_call)
