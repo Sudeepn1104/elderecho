@@ -4,7 +4,7 @@
   "gender": "female",
   "language": "kn",
   "age": 72,
-  "address": "12 MG Road, Bengaluru",
+  "address": "15 Kadri Hills Road, Kadri, Mangaluru",
   "conditions": [
     "diabetes"
   ],
@@ -12,10 +12,22 @@
   "medicine": "Amlodipine 5mg at 8:00",
   "contacts": [
     {
-      "id": "ravi",
-      "name": "Ravi",
+      "id": "sudeep",
+      "name": "Sudeep",
       "relation": "son",
-      "phone": "+919900000001"
+      "phone": "+919000000001"
+    },
+    {
+      "id": "rahul",
+      "name": "Rahul",
+      "relation": "relative",
+      "phone": "+919000000002"
+    },
+    {
+      "id": "om",
+      "name": "Om",
+      "relation": "neighbour",
+      "phone": "+919000000003"
     },
     {
       "id": "ambulance",
@@ -25,7 +37,7 @@
     }
   ],
   "doctor_name": "Dr. Krishnamurthy",
-  "doctor_phone": "+919845000001",
+  "doctor_phone": "+919000000009",
   "medicines": [
     {
       "name": "Metformin",

@@ -83,14 +83,22 @@ def _check_insecure_config() -> None:
 _check_insecure_config()
 
 # ── profile ───────────────────────────────────────────────────────────────────
-_PROFILE_PATH = Path(__file__).parent / "profile.json"
+# backend/profile.json is a read-only demo template (git-tracked).
+# All runtime writes go to data/profile.json (gitignored).
+_TEMPLATE_PATH     = Path(__file__).parent / "profile.json"
+_DATA_PROFILE_PATH = Path(__file__).parent.parent / "data" / "profile.json"
 
 def _load_profile_from_file() -> dict:
-    try:
-        with open(_PROFILE_PATH, encoding="utf-8") as _f:
-            return json.load(_f)
-    except Exception:
-        return {}
+    # Prefer the user-writable data copy when it exists
+    for path in (_DATA_PROFILE_PATH, _TEMPLATE_PATH):
+        try:
+            with open(path, encoding="utf-8") as _f:
+                return json.load(_f)
+        except FileNotFoundError:
+            continue
+        except Exception:
+            continue
+    return {}
 
 PROFILE: dict = _load_profile_from_file()
 
@@ -104,9 +112,10 @@ def _save_profile() -> None:
         _db.commit()
     except Exception as exc:
         logger.warning("profile SQLite write failed: %s", exc)
-    # Always mirror to file for readability + disaster recovery
+    # Mirror to data/profile.json (never touches the git-tracked template)
     try:
-        with open(_PROFILE_PATH, "w", encoding="utf-8") as _f:
+        _DATA_PROFILE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(_DATA_PROFILE_PATH, "w", encoding="utf-8") as _f:
             json.dump(PROFILE, _f, indent=2, ensure_ascii=False)
     except Exception as exc:
         logger.warning("profile file write failed: %s", exc)
@@ -1199,7 +1208,7 @@ async def _escalate(reason, source):
                 resolve("Ambulance + family alerted (simulated)")
             return
 
-        if elder_verdict is None:
+        if elder_verdict is None and source != "sos":
             step(f"{cn} didn't respond — escalating to contacts")
         # elder_verdict "emergency" or "family_requested" → fall through
 
