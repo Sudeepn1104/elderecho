@@ -1406,22 +1406,45 @@ async def api_save_profile(request: Request):
     if errors:
         raise HTTPException(400, "; ".join(errors))
 
-    # Contacts: validate phones, preserve/generate ids
+    # Fix 7: validate medicine times
+    for med in body.get("medicines", []):
+        t = str(med.get("time", "")).strip()
+        if t and not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", t):
+            raise HTTPException(400, f"Invalid medicine time '{t}' — use HH:MM (00:00–23:59)")
+
+    # Contacts: Fix 5 (normalize phones), Fix 6 (≥1 required), Fix 8 (unique IDs)
     contacts = []
+    used_ids: set = set()
     for idx, c in enumerate(body.get("contacts", [])):
-        phone = str(c.get("phone", "")).strip()
+        # Fix 5: strip spaces and dashes before +91 check
+        phone = re.sub(r"[\s\-]", "", str(c.get("phone", ""))).strip()
         if phone and not re.match(r"^\+91[0-9]{10}$", phone):
             raise HTTPException(
                 400,
-                f"Phone for '{c.get('name', 'contact')}' must be +91 followed by 10 digits"
+                f"Phone for '{c.get('name', 'contact')}' must be +91 followed by 10 digits (got '{phone}')"
             )
-        cid = str(c.get("id", "")).strip() or _slugify(str(c.get("name", ""))) or f"contact-{idx+1}"
+        # Fix 8: keep provided id; generate from name with -2/-3 for duplicates
+        raw_id = str(c.get("id", "")).strip()
+        if raw_id:
+            cid = raw_id
+        else:
+            base = _slugify(str(c.get("name", ""))) or f"contact-{idx+1}"
+            cid = base
+            n = 2
+            while cid in used_ids:
+                cid = f"{base}-{n}"
+                n += 1
+        used_ids.add(cid)
         contacts.append({
             "id":       cid,
             "name":     str(c.get("name", "")).strip(),
             "relation": str(c.get("relation", "")).strip(),
             "phone":    phone,
         })
+
+    # Fix 6: at least one non-ambulance family contact required
+    if not contacts:
+        raise HTTPException(400, "At least one family contact is required")
 
     # Ambulance is always the last contact
     amb_num = str(body.get("ambulance_number", "108")).strip() or "108"

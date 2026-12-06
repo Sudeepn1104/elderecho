@@ -145,6 +145,100 @@ def test_post_profile_valid_phone_accepted(client):
     assert resp.status_code == 200
 
 
+# ── Fix 5: Phone normalisation (strip spaces + dashes before +91 check) ──────
+
+def test_post_profile_phone_with_spaces_accepted(client):
+    """'+91 99000 00001' normalises to '+919900000001' — 200 not 400."""
+    payload = {**VALID_PAYLOAD, "contacts": [
+        {"name": "Ravi", "relation": "son", "phone": "+91 99000 00001"},
+    ]}
+    resp = client.post("/api/profile", json=payload)
+    assert resp.status_code == 200
+
+
+def test_post_profile_phone_with_dashes_accepted(client):
+    payload = {**VALID_PAYLOAD, "contacts": [
+        {"name": "Ravi", "relation": "son", "phone": "+91-9900-000001"},
+    ]}
+    resp = client.post("/api/profile", json=payload)
+    assert resp.status_code == 200
+
+
+def test_post_profile_phone_normalised_stored(client):
+    """After save with spaced phone, stored number has no spaces."""
+    payload = {**VALID_PAYLOAD, "contacts": [
+        {"name": "Ravi", "relation": "son", "phone": "+91 9900 000001"},
+    ]}
+    client.post("/api/profile", json=payload)
+    contacts = [c for c in main.PROFILE["contacts"] if c["id"] != "ambulance"]
+    assert contacts[0]["phone"] == "+919900000001"
+
+
+# ── Fix 6: At least one non-ambulance family contact required ─────────────────
+
+def test_post_profile_no_contacts_returns_400(client):
+    payload = {**VALID_PAYLOAD, "contacts": []}
+    resp = client.post("/api/profile", json=payload)
+    assert resp.status_code == 400
+
+
+def test_post_profile_one_contact_accepted(client):
+    payload = {**VALID_PAYLOAD, "contacts": [
+        {"name": "Ravi", "relation": "son", "phone": "+919900000001"},
+    ]}
+    resp = client.post("/api/profile", json=payload)
+    assert resp.status_code == 200
+
+
+# ── Fix 7: Medicine time validation HH:MM 00:00–23:59 ────────────────────────
+
+def test_post_profile_bad_medicine_time_returns_400(client):
+    payload = {**VALID_PAYLOAD, "medicines": [{"name": "X", "dose": "1", "time": "25:00"}]}
+    resp = client.post("/api/profile", json=payload)
+    assert resp.status_code == 400
+
+
+def test_post_profile_bad_medicine_time_letters_returns_400(client):
+    payload = {**VALID_PAYLOAD, "medicines": [{"name": "X", "dose": "1", "time": "morning"}]}
+    resp = client.post("/api/profile", json=payload)
+    assert resp.status_code == 400
+
+
+def test_post_profile_good_medicine_time_accepted(client):
+    payload = {**VALID_PAYLOAD, "medicines": [{"name": "X", "dose": "1", "time": "08:30"}]}
+    resp = client.post("/api/profile", json=payload)
+    assert resp.status_code == 200
+
+
+def test_post_profile_no_medicine_time_accepted(client):
+    """medicine without a time field is fine."""
+    payload = {**VALID_PAYLOAD, "medicines": [{"name": "X", "dose": "1"}]}
+    resp = client.post("/api/profile", json=payload)
+    assert resp.status_code == 200
+
+
+# ── Fix 8: Contact IDs — keep existing; -2/-3 suffix for duplicates ──────────
+
+def test_post_profile_existing_id_preserved(client):
+    payload = {**VALID_PAYLOAD, "contacts": [
+        {"id": "my-custom-id", "name": "Ravi", "relation": "son", "phone": "+919900000001"},
+    ]}
+    client.post("/api/profile", json=payload)
+    ids = [c["id"] for c in main.PROFILE["contacts"] if c["id"] != "ambulance"]
+    assert "my-custom-id" in ids
+
+
+def test_post_profile_duplicate_names_get_unique_ids(client):
+    payload = {**VALID_PAYLOAD, "contacts": [
+        {"name": "Ravi", "relation": "son",      "phone": "+919900000001"},
+        {"name": "Ravi", "relation": "daughter", "phone": "+919900000002"},
+    ]}
+    resp = client.post("/api/profile", json=payload)
+    assert resp.status_code == 200
+    ids = [c["id"] for c in main.PROFILE["contacts"] if c["id"] != "ambulance"]
+    assert len(set(ids)) == len(ids), f"Duplicate IDs: {ids}"
+
+
 # ── Auth protection ───────────────────────────────────────────────────────────
 
 def test_profile_blocked_without_session_when_login_required(monkeypatch):
