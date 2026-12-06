@@ -1488,6 +1488,18 @@ async def api_save_profile(request: Request):
             raise ValueError
     except (ValueError, TypeError):
         errors.append("Age must be a number between 1 and 120")
+    # Fix 8: validate doctor_phone (empty or +91 + 10 digits, spaces/dashes stripped)
+    doc_phone = re.sub(r"[\s\-]", "", str(body.get("doctor_phone", ""))).strip()
+    if doc_phone and not re.match(r"^\+91\d{10}$", doc_phone):
+        errors.append(
+            f"Doctor phone must be +91 followed by 10 digits (or empty); got '{doc_phone}'"
+        )
+    # Fix 8: validate ambulance_number (3–15 digits, optional leading +)
+    amb_raw = str(body.get("ambulance_number", "108")).strip() or "108"
+    if not re.match(r"^\+?\d{3,15}$", re.sub(r"\s", "", amb_raw)):
+        errors.append(
+            f"Ambulance number must be 3–15 digits (optional +); got '{amb_raw}'"
+        )
     if errors:
         raise HTTPException(400, "; ".join(errors))
 
