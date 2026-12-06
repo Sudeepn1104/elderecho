@@ -181,6 +181,7 @@ calls: dict = {}     # call_id → record
 incidents: list = [] # chronological
 _active_incident = None
 _incident_running = False
+_escalation_task: "asyncio.Task | None" = None  # currently-running escalation task
 
 
 def _load_from_db() -> None:
@@ -975,7 +976,7 @@ async def _wait_decision(call_id, timeout):
 # ── escalation engine ─────────────────────────────────────────────────────────
 
 async def _escalate(reason, source):
-    global _active_incident, _incident_running
+    global _active_incident, _incident_running, _escalation_task
 
     if _incident_running:
         logger.warning("Incident already running, ignoring: %s", reason)
@@ -1001,6 +1002,11 @@ async def _escalate(reason, source):
     incidents.append(inc)
     _active_incident = inc
 
+    def _guard():
+        """Raise CancelledError if this incident is no longer the active one."""
+        if _active_incident is None or _active_incident.get("id") != incident_id:
+            raise asyncio.CancelledError("incident no longer active")
+
     def step(text, simulated=False):
         _inc_step(inc, text, simulated)
 
@@ -1020,6 +1026,9 @@ async def _escalate(reason, source):
             + f". Outcome: {outcome}."
         )
         step(f"Resolved: {outcome}")  # also persists via _inc_step
+        # Cancel the outer escalation task so asyncio.gather / remaining awaits stop
+        if _escalation_task and not _escalation_task.done():
+            _escalation_task.cancel()
 
     cn = PROFILE.get("call_name", PROFILE["name"])
     source_label = "demo trigger" if source == "fall" else source
@@ -1036,10 +1045,12 @@ async def _escalate(reason, source):
         # Ask elder — up to two attempts
         elder_verdict = None
         for attempt in (1, 2):
+            _guard()
             inc["step"] = f"emergency_check_{attempt}"
             inc["step_at"] = _now()
             step(f"Asking {cn} ({attempt}/2)")
             ec_call = await _hk_start_call("parent", "emergency_check", incident_id, attempt=attempt)
+            _guard()
             verdict = await _wait_verdict(ec_call["call_id"], CHECK_SECONDS)
             if verdict == "ok":
                 resolve(f"{cn} confirmed they are okay")
@@ -1052,15 +1063,19 @@ async def _escalate(reason, source):
         # ── Act on what the elder said (or didn't say) ───────────────────────
 
         async def do_ambulance():
+            _guard()
             inc["ambulance_called"] = True  # set synchronously before any await so parallel contact branch can read it
             inc["step"]    = "ambulance"
             inc["step_at"] = _now()
             step("Calling ambulance (SIMULATED)", simulated=True)
             try:
+                _guard()
                 await _hk_start_call("ambulance", "ambulance", incident_id)
                 # Also call + SMS the ambulance contact's real phone
                 amb_contact = next((x for x in PROFILE["contacts"] if x["id"] == "ambulance"), {})
                 asyncio.create_task(_twilio_notify(amb_contact, reason))
+            except asyncio.CancelledError:
+                raise
             except Exception as e:
                 step(f"Ambulance call error: {e}")
 
@@ -1068,6 +1083,7 @@ async def _escalate(reason, source):
             """Call each configured contact × 2 attempts. Returns 'resolved', 'ambulance', or 'exhausted'."""
             for cid, cname in CONTACT_SEQUENCE:
                 for attempt in (1, 2):
+                    _guard()
                     inc["step"]    = f"contact:{cid}:{attempt}"
                     inc["step_at"] = _now()
                     step(f"Calling {cname} ({attempt}/2)")
@@ -1076,6 +1092,7 @@ async def _escalate(reason, source):
                         # Real phone call + SMS (fire-and-forget; non-blocking)
                         contact_obj = next((x for x in PROFILE["contacts"] if x["id"] == cid), {})
                         asyncio.create_task(_twilio_notify(contact_obj, reason))
+                        _guard()
                         decision = await _wait_decision(c["call_id"], RING_SECONDS)
                         if decision == "call_ambulance":
                             step(f"{cname} requested ambulance")
@@ -1091,6 +1108,8 @@ async def _escalate(reason, source):
                             return "resolved"
                         else:
                             step(f"{cname} didn't answer")
+                    except asyncio.CancelledError:
+                        raise
                     except Exception as e:
                         step(f"Alert {cname} error: {e}")
             return "exhausted"
@@ -1104,13 +1123,16 @@ async def _escalate(reason, source):
             inc["step"]    = "chest_pain_check"
             inc["step_at"] = _now()
             step("Chest pain — running symptom check")
+            _guard()
             cp_call   = await _hk_start_call("parent", "chest_pain_check", incident_id)
+            _guard()
             cp_verdict = await _wait_verdict(cp_call["call_id"], CHECK_SECONDS)
             # chest_pain_safe (all three clearly no): safe tips given; call family only
             # chest_pain_red or no tool call (safe default): ambulance + family in parallel
             if cp_verdict == "chest_pain_safe":
                 family_result = await do_contact_escalation()
                 if family_result != "resolved":
+                    _guard()
                     await do_ambulance()
                     resolve("Ambulance dispatched after chest-pain concern (simulated)")
             else:
@@ -1122,11 +1144,15 @@ async def _escalate(reason, source):
             step(f"{cn} didn't respond — escalating to contacts")
         # elder_verdict "emergency" or "family_requested" → fall through
 
+        _guard()
         family_result = await do_contact_escalation()
         if family_result != "resolved":
+            _guard()
             await do_ambulance()
             resolve("Ambulance dispatched (simulated)")
 
+    except asyncio.CancelledError:
+        pass  # task cancelled by incident_close() or resolve() — stop cleanly
     except Exception as e:
         step(f"Unexpected error: {e}")
         if not inc.get("resolved"):
@@ -1617,22 +1643,24 @@ async def get_transcript():
 
 @app.post("/api/demo/fall")
 async def demo_fall():
+    global _escalation_task
     if not HEYKOALA_API_KEY or not PUBLIC_BASE_URL:
         raise HTTPException(500, "HEYKOALA_API_KEY or PUBLIC_BASE_URL not configured")
     if _incident_running:
         raise HTTPException(409, "Incident already in progress")
-    asyncio.create_task(_escalate("Fall detected", "fall"))
+    _escalation_task = asyncio.create_task(_escalate("Fall detected", "fall"))
     return {"ok": True}
 
 
 @app.post("/api/incident/simulate_fall")
 async def incident_simulate_fall():
     """Dashboard 'Simulate fall' button alias for /api/demo/fall."""
+    global _escalation_task
     if not HEYKOALA_API_KEY or not PUBLIC_BASE_URL:
         raise HTTPException(500, "HEYKOALA_API_KEY or PUBLIC_BASE_URL not configured")
     if _incident_running:
         raise HTTPException(409, "Incident already in progress")
-    asyncio.create_task(_escalate("Fall detected", "fall"))
+    _escalation_task = asyncio.create_task(_escalate("Fall detected", "fall"))
     return {"ok": True}
 
 
@@ -1668,7 +1696,10 @@ async def device_event(request: Request):
     ev_type = str(body.get("type", "")).strip().lower()
 
     if ev_type == "ok":
-        global _active_incident, _incident_running
+        global _active_incident, _incident_running, _escalation_task
+        if _escalation_task and not _escalation_task.done():
+            _escalation_task.cancel()
+        _escalation_task = None
         if _active_incident:
             at     = _now()
             inc_id = _active_incident["id"]
@@ -1694,29 +1725,33 @@ async def device_event(request: Request):
         raise HTTPException(409, "Incident already in progress")
 
     if ev_type == "fall":
-        asyncio.create_task(_escalate("Fall detected", "pendant"))
+        _escalation_task = asyncio.create_task(_escalate("Fall detected", "pendant"))
         return {"ok": True, "type": "fall", "source": "pendant"}
     else:  # sos
-        asyncio.create_task(_escalate("SOS triggered", "sos"))
+        _escalation_task = asyncio.create_task(_escalate("SOS triggered", "sos"))
         return {"ok": True, "type": "sos", "source": "sos"}
 
 
 @app.post("/api/device/fall")
 async def device_fall(request: Request):
     """Backward-compatible alias for POST /api/device/event with type=fall."""
+    global _escalation_task
     _device_auth(request)
     if not HEYKOALA_API_KEY or not PUBLIC_BASE_URL:
         raise HTTPException(500, "HEYKOALA_API_KEY or PUBLIC_BASE_URL not configured")
     if _incident_running:
         raise HTTPException(409, "Incident already in progress")
-    asyncio.create_task(_escalate("Fall detected", "pendant"))
+    _escalation_task = asyncio.create_task(_escalate("Fall detected", "pendant"))
     return {"ok": True, "source": "pendant"}
 
 
 @app.post("/api/incident/close")
 async def incident_close():
     """Dashboard 'Close incident' button."""
-    global _active_incident, _incident_running
+    global _active_incident, _incident_running, _escalation_task
+    if _escalation_task and not _escalation_task.done():
+        _escalation_task.cancel()
+    _escalation_task = None
     if _active_incident:
         at      = _now()
         inc_id  = _active_incident["id"]
