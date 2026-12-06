@@ -148,6 +148,7 @@
 
     let call = null;
     let muted = false;
+    let elderName = 'Elder';
 
     const callBtn     = document.getElementById('call-btn');
     const controls    = document.getElementById('call-controls');
@@ -171,12 +172,16 @@
 
     const liveLines = {};
 
+    fetch('/api/public/state').then(r => r.json()).then(s => {
+      if (s.call_name) elderName = s.call_name;
+    }).catch(() => {});
+
     // Resolve the display label from whichever field the SDK uses.
     // Raw value is preserved as the liveLines key so the same speaker
     // keeps updating its own line regardless of what the field is called.
     function resolveLabel(t) {
       const raw = String(t.speaker ?? t.role ?? t.participant ?? '').toLowerCase();
-      if (!raw || raw === 'user') return 'Amma';
+      if (!raw || raw === 'user') return elderName;
       if (['agent', 'assistant', 'ai', 'bot'].some(v => raw.includes(v))) return 'ElderEcho';
       return raw; // fallback: show raw value so it's visible in the UI
     }
