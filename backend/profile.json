@@ -2,11 +2,10 @@
   "name": "Shantha Rao",
   "call_name": "Amma",
   "gender": "female",
-  "language": "en",
+  "language": "kn",
   "age": 72,
-  "address": "Kadri, Mangaluru",
+  "address": "12 MG Road, Bengaluru",
   "conditions": [
-    "hypertension (BP)",
     "diabetes"
   ],
   "allergies": [],
@@ -14,27 +13,30 @@
   "contacts": [
     {
       "id": "ravi",
-      "name": "Sudeep",
+      "name": "Ravi",
       "relation": "son",
-      "phone": "+917619246367"
-    },
-    {
-      "id": "priya",
-      "name": "Rahul",
-      "relation": "daughter",
-      "phone": "+917829230141"
-    },
-    {
-      "id": "suresh",
-      "name": "Om",
-      "relation": "neighbour",
-      "phone": "+917899351453"
+      "phone": "+919900000001"
     },
     {
       "id": "ambulance",
       "name": "Ambulance",
       "relation": "ambulance",
-      "phone": "+919019949971"
+      "phone": "108"
     }
-  ]
+  ],
+  "doctor_name": "Dr. Krishnamurthy",
+  "doctor_phone": "+919845000001",
+  "medicines": [
+    {
+      "name": "Metformin",
+      "dose": "500mg",
+      "time": "08:00"
+    }
+  ],
+  "checkin_times": [
+    "09:00",
+    "21:00"
+  ],
+  "ambulance_number": "108",
+  "setup_complete": true
 }
