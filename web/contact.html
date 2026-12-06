@@ -96,6 +96,7 @@
     let contact = DEFAULT_CONTACTS.find((c) => c.id === who) || { id: who, name: who, relation: 'Contact' };
     let elderName = 'the elder';
     let elderAvatar = '👤';
+    let linkExpired = false;
 
     async function initCallName() {
       try {
@@ -116,6 +117,7 @@
           if (!c) c = s.contacts.find((x) => x.name.toLowerCase() === who.toLowerCase());
           if (!c) {
             // This link is no longer valid — show a clear error and stop
+            linkExpired = true;
             document.body.innerHTML = '<div style="padding:40px;text-align:center;font-family:system-ui;max-width:420px;margin:auto"><h2>Link expired</h2><p>This link is no longer valid — ask the family for a new link.</p></div>';
             return;
           }
@@ -136,13 +138,14 @@
     showWho();
 
     function show(view) {
+      if (linkExpired) return;
       $('idle').style.display = view === 'idle' ? 'block' : 'none';
       $('ring').classList.toggle('on', view === 'ring');
       $('act').classList.toggle('on', view === 'act');
       $('done').classList.toggle('on', view === 'done');
       if (view === 'ring') startTone(); else stopTone();
     }
-    function say(text, err) { $('msg').textContent = text || ''; $('msg').className = err ? 'error' : ''; }
+    function say(text, err) { if (linkExpired) return; $('msg').textContent = text || ''; $('msg').className = err ? 'error' : ''; }
 
     // Two-tone ring with WebAudio (no file to load).
     function startTone() {
@@ -242,6 +245,7 @@
     }
 
     async function poll() {
+      if (linkExpired) return;
       try {
         const r = await api('/api/poll/' + encodeURIComponent(who));
         if ($('msg').textContent === 'Reconnecting…') say('');
