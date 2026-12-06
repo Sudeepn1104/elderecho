@@ -372,14 +372,15 @@ _LANG_RULES = (
     "- Never switch languages mid-sentence."
 )
 
-_LANG_RULES_MIX = (
-    "LANGUAGE RULES — Mix mode\n"
-    "- Blend Kannada and English naturally as many South Indian families speak.\n"
-    "- Use Kannada for warmth and familiarity; English for medical terms, numbers, and clarity.\n"
-    "- Mid-sentence code-switching is natural: 'ಅಮ್ಮಾ, how are you feeling today?'\n"
-    "- Do not force 100% Kannada or 100% English for a full turn.\n"
-    "- Medicine names, medical terms, and proper nouns stay in English.\n"
-)
+def _lang_rules_mix(call_name: str) -> str:
+    return (
+        "LANGUAGE RULES — Mix mode\n"
+        "- Blend Kannada and English naturally as many South Indian families speak.\n"
+        "- Use Kannada for warmth and familiarity; English for medical terms, numbers, and clarity.\n"
+        f"- Mid-sentence code-switching is natural: '{call_name}, how are you feeling today?'\n"
+        "- Do not force 100% Kannada or 100% English for a full turn.\n"
+        "- Medicine names, medical terms, and proper nouns stay in English.\n"
+    )
 
 
 def _elder_config(lang: str) -> dict:
@@ -633,7 +634,7 @@ def _config_for_call(call):
             })
             return cfg
 
-        lang_rules = _LANG_RULES_MIX if lang == "mix" else _LANG_RULES
+        lang_rules = _lang_rules_mix(cn) if lang == "mix" else _LANG_RULES
         first_msg = (
             f"ನಮಸ್ಕಾರ {cn}, ಹೇಗಿದ್ದೀರಾ?" if lang in ("kn", "mix")
             else f"Hello {cn}, how are you today?"
@@ -658,7 +659,7 @@ def _config_for_call(call):
         attempt = call.get("attempt", 1)
         lang    = call.get("lang") or p.get("language") or "kn"
         cfg     = _elder_config(lang)
-        lang_rules = _LANG_RULES_MIX if lang == "mix" else _LANG_RULES
+        lang_rules = _lang_rules_mix(cn) if lang == "mix" else _LANG_RULES
         family_contacts = [c for c in p["contacts"] if c["id"] != "ambulance"]
         first_family    = family_contacts[0] if family_contacts else None
         family_desc     = (
@@ -770,7 +771,7 @@ def _config_for_call(call):
                  "required": True, "location": "body"},
             ],
         )
-        lang_rules = _LANG_RULES_MIX if lang == "mix" else _LANG_RULES
+        lang_rules = _lang_rules_mix(cn) if lang == "mix" else _LANG_RULES
         first_msg = (
             f"{cn}, ನಾನು ಡಾಕ್ಟರ್ ಅಲ್ಲ, ಆದರೆ ಕೆಲವು ಪ್ರಶ್ನೆ ಕೇಳುತ್ತೇನೆ, ನಂತರ ಯಾರಾದರೂ ಬರುತ್ತಾರೆ. "
             f"ಎದೆ ನೋವು ಕೈ, ದವಡೆ, ಅಥವಾ ಬೆನ್ನಿಗೆ ಹರಡುತ್ತಿದೆಯೇ?" if lang in ("kn", "mix")
