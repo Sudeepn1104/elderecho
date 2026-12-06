@@ -1233,6 +1233,8 @@ async def api_call_start():
 @app.post("/api/checkin")
 async def api_checkin():
     """Dashboard 'Start check-in' button alias."""
+    if _incident_running:
+        raise HTTPException(409, {"error": "emergency in progress"})
     if not HEYKOALA_API_KEY or not PUBLIC_BASE_URL:
         raise HTTPException(500, "HEYKOALA_API_KEY or PUBLIC_BASE_URL not configured")
     try:
@@ -1616,7 +1618,10 @@ async def poll(who: str):
     if not ringing:
         return {"who": who, "call": None, "latest": latest_safe}
 
-    latest = max(ringing, key=lambda c: c["created_at"])
+    # Prefer emergency/check calls over checkin if both are ringing simultaneously
+    _PRIORITY_PURPOSES = {"emergency_check", "chest_pain_check"}
+    priority = [c for c in ringing if c.get("purpose") in _PRIORITY_PURPOSES]
+    latest = max(priority or ringing, key=lambda c: c["created_at"])
     call_data = {
         "id":      latest["call_id"],   # contact.html uses .id
         "call_id": latest["call_id"],   # home.html uses .call_id
