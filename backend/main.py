@@ -168,6 +168,14 @@ def _persist_call(call: dict) -> None:
     _db.commit()
 
 
+def _expire_incident_calls(inc_id: str) -> None:
+    """Mark every ringing/active call for a given incident as expired."""
+    for _c in calls.values():
+        if _c.get("incident_id") == inc_id and _c.get("status") in ("ringing", "active"):
+            _c["status"] = "expired"
+            _persist_call(_c)
+
+
 # ── in-memory state ───────────────────────────────────────────────────────────
 calls: dict = {}     # call_id → record
 incidents: list = [] # chronological
@@ -1002,6 +1010,7 @@ async def _escalate(reason, source):
         inc["status"]    = "resolved"
         inc["outcome"]   = outcome
         inc["ended_at"]  = _now()
+        _expire_incident_calls(inc["id"])
         # Human-readable summary: skip steps[0] ("Fall detected (…)") because inc["reason"] already says "Fall detected"
         steps_text = " → ".join(s["text"] for s in inc["steps"][1:])
         inc["summary"] = (
@@ -1469,11 +1478,18 @@ async def set_language_api(request: Request):
 # ── call lifecycle ────────────────────────────────────────────────────────────
 
 def _is_live_ringing(call: dict, max_age: int = 60) -> bool:
-    """True only if the call is ringing, has a token, and is recent enough to be real."""
+    """True only if the call is ringing, has a token, and belongs to the current active incident (or is a fresh checkin)."""
     if call.get("status") != "ringing":
         return False
     if not call.get("token"):
         return False
+    inc_id = call.get("incident_id")
+    if inc_id:
+        # Emergency call: only live if its incident is still the active one
+        if _active_incident is None or _active_incident["id"] != inc_id:
+            return False
+        return True
+    # Checkin/standalone call: use age-based check
     try:
         created = datetime.fromisoformat(call["created_at"].replace("Z", "+00:00"))
         if created.tzinfo is None:
@@ -1665,11 +1681,7 @@ async def incident_close():
     if _active_incident:
         at      = _now()
         inc_id  = _active_incident["id"]
-        # Expire all ringing calls that belong to this incident so they stop surfacing
-        for _c in calls.values():
-            if _c.get("incident_id") == inc_id and _c.get("status") == "ringing":
-                _c["status"] = "expired"
-                _persist_call(_c)
+        _expire_incident_calls(inc_id)
         _active_incident["status"]   = "resolved"
         _active_incident["resolved"] = True
         _active_incident["ended_at"] = at
