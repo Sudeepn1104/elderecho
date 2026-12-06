@@ -1,51 +1,56 @@
-// ElderEcho pendant (Build Kit Step 9)
+// ElderEcho pendant — ADXL345 edition
 //
-// Today:  press the ESP32's BOOT button (or a button on GPIO4 to GND)  ->  "sos" alert.
-// Later:  plug in an MPU6050 (SDA 21, SCL 22), set USE_MPU6050 to 1     ->  "fall" alerts too.
+// Hardware wiring:
+//   ADXL345  SDA → GPIO 21,  SCL → GPIO 22  (I2C address 0x53)
+//   SOS button (GPIO 4)  → short press = "sos"
+//   OK  button (GPIO 5)  → press = "ok" (elder is fine, closes active incident)
+//   Onboard BOOT button (GPIO 0) also sends SOS (convenient for testing)
+//   LED  GPIO 2
 //
-// An alert blinks the onboard LED and sends:
-//   POST BACKEND_URL/api/device/event
-//   header X-Device-Key: DEVICE_KEY
-//   body   {"type": "sos"}  or  {"type": "fall"}
-// The backend then starts the "Amma, are you okay?" emergency call.
+// Fall detection sequence:
+//   1. Free-fall (<0.4 g total acceleration)
+//   2. Impact    (>2.5 g) within 1 s of free-fall
+//   3. Still     (|total − 1g| < 0.3 g) for 2 s  → POST type=fall
 //
-// LED (GPIO2):  slow blink = connecting to Wi-Fi,  off = ready,
-//               3 long flashes = alert delivered,  10 fast flashes = alert failed.
-// Open Tools > Serial Monitor at 115200 baud to see what it is doing.
+// All alerts POST to:
+//   BACKEND_URL/api/device/event
+//   Header: X-Device-Key: DEVICE_KEY
+//   Body:   {"type":"fall"|"sos"|"ok"}
+//
+// LED:  slow blink = connecting,  off = ready,
+//       3 long flashes = delivered,  10 fast flashes = failed.
 
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
+#include <Wire.h>
+#include <Adafruit_Sensor.h>
+#include <Adafruit_ADXL345_U.h>
 #include "secrets.h"
 
-// ---- Switch fall detection on when the MPU6050 is wired up --------------------
-#define USE_MPU6050 0
+// ---- Accelerometer ----------------------------------------------------------------
+Adafruit_ADXL345_Unified adxl = Adafruit_ADXL345_Unified(12345);
+bool accelOk = false;
 
-#if USE_MPU6050
-#include <Wire.h>
-#include <Adafruit_MPU6050.h>
-#include <Adafruit_Sensor.h>
-Adafruit_MPU6050 mpu;
-#endif
-
-// ---- Pins ---------------------------------------------------------------------
-const int BOOT_BUTTON = 0;   // built-in BOOT button, reads LOW when pressed
-const int SOS_BUTTON  = 4;   // optional external button between GPIO4 and GND
+// ---- Pins -------------------------------------------------------------------------
+const int BOOT_BUTTON = 0;   // built-in BOOT button, LOW when pressed
+const int SOS_BUTTON  = 4;   // external SOS button between GPIO4 and GND
+const int OK_BUTTON   = 5;   // external OK  button between GPIO5 and GND
 const int LED         = 2;   // onboard LED
 
-// ---- Timing (kit values) ------------------------------------------------------
-const unsigned long COOLDOWN_MS  = 10000;  // wait 10 s before another alert
-const unsigned long DEBOUNCE_MS  = 50;
+// ---- Timing -----------------------------------------------------------------------
+const unsigned long COOLDOWN_MS      = 10000;  // 10 s between alerts
+const unsigned long DEBOUNCE_MS      = 50;
 
-// Fall = free fall (< 0.4 g), then an impact (> 2.5 g) within 1 s, then lying still for 3 s.
-const float FREEFALL_G = 0.4;
-const float IMPACT_G   = 2.5;
-const unsigned long IMPACT_WINDOW_MS = 1000;
-const unsigned long STILL_MS         = 3000;
-const float STILL_TOLERANCE_G        = 0.3;   // |total - 1 g| below this counts as still
+// Fall thresholds (matches comment in original)
+const float          FREEFALL_G        = 0.4f;
+const float          IMPACT_G          = 2.5f;
+const unsigned long  IMPACT_WINDOW_MS  = 1000;
+const unsigned long  STILL_MS          = 2000;  // 2 s still (tightened from 3 s)
+const float          STILL_TOLERANCE_G = 0.3f;
 
 unsigned long lastAlertMs = 0;
-bool alertedOnce = false;
+bool          alertedOnce = false;
 
 // ---------------------------------------------------------------------------------
 
@@ -80,7 +85,7 @@ bool sendAlert(const char *type) {
   if (WiFi.status() != WL_CONNECTED) return false;
 
   WiFiClientSecure client;
-  client.setInsecure();  // hackathon shortcut: accept the tunnel's certificate without checking it
+  client.setInsecure();  // accept the tunnel certificate without chain verification
   HTTPClient http;
   String url = String(BACKEND_URL) + "/api/device/event";
   if (!http.begin(client, url)) {
@@ -108,46 +113,53 @@ void raiseAlert(const char *type) {
   alertedOnce = true;
   lastAlertMs = now;
   Serial.printf(">>> ALERT: %s\n", type);
-  digitalWrite(LED, HIGH);  // LED stays on while sending
+  digitalWrite(LED, HIGH);
   bool ok = sendAlert(type);
   digitalWrite(LED, LOW);
   if (ok) blink(3, 600, 300);
   else    blink(10, 80, 80);
 }
 
-// ---- Buttons ----------------------------------------------------------------------
+// ---- Buttons -----------------------------------------------------------------------
 
-bool buttonPressed() {
-  static bool lastDown = false;
-  static unsigned long changedAt = 0;
-  bool down = digitalRead(BOOT_BUTTON) == LOW || digitalRead(SOS_BUTTON) == LOW;
-  if (down != lastDown && millis() - changedAt > DEBOUNCE_MS) {
-    lastDown = down;
-    changedAt = millis();
-    return down;  // true only at the moment of pressing
+// Returns the type of button press: "sos", "ok", or nullptr.
+const char *checkButtons() {
+  static bool  lastSos = false, lastOk = false;
+  static unsigned long sosAt = 0, okAt = 0;
+
+  bool sosDn = digitalRead(BOOT_BUTTON) == LOW || digitalRead(SOS_BUTTON) == LOW;
+  bool okDn  = digitalRead(OK_BUTTON)   == LOW;
+
+  unsigned long now = millis();
+  const char *result = nullptr;
+
+  if (sosDn != lastSos && now - sosAt > DEBOUNCE_MS) {
+    lastSos = sosDn; sosAt = now;
+    if (sosDn) result = "sos";
   }
-  return false;
+  if (okDn != lastOk && now - okAt > DEBOUNCE_MS) {
+    lastOk = okDn; okAt = now;
+    if (okDn) result = "ok";
+  }
+  return result;
 }
 
-// ---- Fall detection ---------------------------------------------------------------
+// ---- Fall detection (ADXL345) -------------------------------------------------------
 
-#if USE_MPU6050
 enum FallState { WATCHING, FREEFALL, WAIT_STILL };
-FallState fallState = WATCHING;
-unsigned long stateAt = 0;    // when free fall started / when she was last seen moving
+FallState    fallState = WATCHING;
+unsigned long stateAt  = 0;
 unsigned long impactAt = 0;
 unsigned long lastPrint = 0;
-bool mpuOk = false;
 
 void checkFall() {
-  if (!mpuOk) return;
-  sensors_event_t a, g, temp;
-  mpu.getEvent(&a, &g, &temp);
-  float total = sqrt(a.acceleration.x * a.acceleration.x +
-                     a.acceleration.y * a.acceleration.y +
-                     a.acceleration.z * a.acceleration.z) / 9.81;  // in g
-  unsigned long now = millis();
+  if (!accelOk) return;
+  sensors_event_t event;
+  adxl.getEvent(&event);
+  float ax = event.acceleration.x, ay = event.acceleration.y, az = event.acceleration.z;
+  float total = sqrt(ax*ax + ay*ay + az*az) / 9.81f;  // convert m/s² → g
 
+  unsigned long now = millis();
   if (now - lastPrint > 500) {
     Serial.printf("accel %.2f g  state %d\n", total, fallState);
     lastPrint = now;
@@ -158,13 +170,17 @@ void checkFall() {
       if (total < FREEFALL_G) { fallState = FREEFALL; stateAt = now; }
       break;
     case FREEFALL:
-      if (total > IMPACT_G) { fallState = WAIT_STILL; impactAt = stateAt = now; Serial.println("Impact after free fall"); }
-      else if (now - stateAt > IMPACT_WINDOW_MS) fallState = WATCHING;
+      if (total > IMPACT_G) {
+        fallState = WAIT_STILL; impactAt = stateAt = now;
+        Serial.println("Impact after free-fall");
+      } else if (now - stateAt > IMPACT_WINDOW_MS) {
+        fallState = WATCHING;
+      }
       break;
     case WAIT_STILL:
-      if (fabs(total - 1.0) > STILL_TOLERANCE_G) {
-        // Bounces in the first second after impact are normal; moving after that means she is up.
-        if (now - impactAt > 1000) { fallState = WATCHING; Serial.println("Moving after impact: not a fall"); }
+      if (fabs(total - 1.0f) > STILL_TOLERANCE_G) {
+        // Bounces in the first second after impact are normal
+        if (now - impactAt > 1000) { fallState = WATCHING; Serial.println("Moving after impact — not a fall"); }
         else stateAt = now;
       } else if (now - stateAt > STILL_MS) {
         fallState = WATCHING;
@@ -173,41 +189,37 @@ void checkFall() {
       break;
   }
 }
-#endif
 
 // ---------------------------------------------------------------------------------
 
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println("\nElderEcho pendant starting");
+  Serial.println("\nElderEcho pendant (ADXL345) starting");
   pinMode(LED, OUTPUT);
   pinMode(BOOT_BUTTON, INPUT_PULLUP);
-  pinMode(SOS_BUTTON, INPUT_PULLUP);
+  pinMode(SOS_BUTTON,  INPUT_PULLUP);
+  pinMode(OK_BUTTON,   INPUT_PULLUP);
 
-#if USE_MPU6050
-  Wire.begin(21, 22);
-  if (!mpu.begin()) {
-    Serial.println("MPU6050 not found. Check wiring (VCC 3V3, GND, SDA 21, SCL 22). SOS button still works.");
+  Wire.begin(21, 22);  // SDA 21, SCL 22
+  if (!adxl.begin()) {
+    Serial.println("ADXL345 not found. Check wiring (VCC 3V3, GND, SDA 21, SCL 22, addr 0x53). SOS/OK buttons still work.");
   } else {
-    mpuOk = true;
-    mpu.setAccelerometerRange(MPU6050_RANGE_8_G);  // impacts go above 2.5 g
-    mpu.setFilterBandwidth(MPU6050_BAND_21_HZ);
-    Serial.println("MPU6050 ready: fall detection on");
+    accelOk = true;
+    adxl.setRange(ADXL345_RANGE_16_G);  // wide range to catch >2.5 g impacts
+    Serial.println("ADXL345 ready: fall detection ON");
   }
-#else
-  Serial.println("Fall detection off (USE_MPU6050 = 0). SOS button only.");
-#endif
 
   connectWiFi();
-  Serial.println("Ready. Press BOOT for SOS.");
+  Serial.println("Ready. Press SOS button for SOS, OK button to signal you are fine.");
 }
 
 void loop() {
-  if (buttonPressed()) raiseAlert("sos");
-#if USE_MPU6050
+  const char *btn = checkButtons();
+  if (btn) raiseAlert(btn);
+
   checkFall();
-#endif
+
   if (WiFi.status() != WL_CONNECTED) {
     static unsigned long lastTry = 0;
     if (millis() - lastTry > 15000) { lastTry = millis(); connectWiFi(); }
