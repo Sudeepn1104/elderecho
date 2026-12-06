@@ -31,6 +31,7 @@ OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 TOOL_SECRET        = os.getenv("TOOL_SECRET", "elderecho-secret-123")
 CHECK_SECONDS      = int(os.getenv("CHECK_SECONDS", "25"))
 RING_SECONDS       = int(os.getenv("RING_SECONDS", "30"))
+TALK_SECONDS       = int(os.getenv("TALK_SECONDS", "180"))
 USE_SARVAM_TTS     = os.getenv("USE_SARVAM_TTS", "false").lower() == "true"
 TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID", "")
 TWILIO_AUTH_TOKEN  = os.getenv("TWILIO_AUTH_TOKEN", "")
@@ -951,8 +952,22 @@ async def _hk_start_call(target, purpose, incident_id=None, attempt=1):
     return record
 
 
-async def _wait_verdict(call_id, timeout):
-    for _ in range(timeout):
+async def _wait_verdict(call_id, ring_timeout):
+    # Phase 1: wait up to ring_timeout seconds for call to be answered
+    for _ in range(ring_timeout):
+        c = calls.get(call_id, {})
+        if c.get("verdict"):
+            return c["verdict"]
+        if c.get("status") == "active":
+            break
+        if c.get("status") == "ended":
+            return None
+        await asyncio.sleep(1)
+    else:
+        return None  # never answered within ring_timeout
+
+    # Phase 2: call is active — wait up to TALK_SECONDS for a verdict
+    for _ in range(TALK_SECONDS):
         c = calls.get(call_id, {})
         if c.get("verdict"):
             return c["verdict"]
@@ -962,8 +977,22 @@ async def _wait_verdict(call_id, timeout):
     return None
 
 
-async def _wait_decision(call_id, timeout):
-    for _ in range(timeout):
+async def _wait_decision(call_id, ring_timeout):
+    # Phase 1: wait up to ring_timeout seconds for call to be answered
+    for _ in range(ring_timeout):
+        c = calls.get(call_id, {})
+        if c.get("decision"):
+            return c["decision"]
+        if c.get("status") == "active":
+            break
+        if c.get("status") in ("ended", "declined"):
+            return None
+        await asyncio.sleep(1)
+    else:
+        return None  # never answered within ring_timeout
+
+    # Phase 2: call is active — wait up to TALK_SECONDS for a decision
+    for _ in range(TALK_SECONDS):
         c = calls.get(call_id, {})
         if c.get("decision"):
             return c["decision"]
@@ -1026,9 +1055,6 @@ async def _escalate(reason, source):
             + f". Outcome: {outcome}."
         )
         step(f"Resolved: {outcome}")  # also persists via _inc_step
-        # Cancel the outer escalation task so asyncio.gather / remaining awaits stop
-        if _escalation_task and not _escalation_task.done():
-            _escalation_task.cancel()
 
     cn = PROFILE.get("call_name", PROFILE["name"])
     source_label = "demo trigger" if source == "fall" else source
