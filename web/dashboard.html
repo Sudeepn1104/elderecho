@@ -59,8 +59,8 @@
     .status.emergency h1 { color: var(--alert); }
     @keyframes flash { 50% { box-shadow: 0 0 0 8px rgba(198,40,40,.2); } }
 
-    .ladder { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; }
-    .stepbox { background: var(--card); border: 2px solid var(--line); border-radius: 14px; padding: 12px; text-align: center; }
+    .ladder { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; overflow-x: auto; }
+    .stepbox { background: var(--card); border: 2px solid var(--line); border-radius: 14px; padding: 12px; text-align: center; min-width: 90px; }
     .stepbox .n { font-size: 1.6rem; }
     .stepbox .t { font-weight: 600; font-size: .95rem; margin-top: 4px; }
     .stepbox .s { font-size: .78rem; color: var(--muted); }
